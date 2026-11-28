@@ -15,7 +15,10 @@ Each dashboard has a **Dingo** menu in the top bar. It lists every loaded
 dashboard tagged `dingo`: these three, plus the Dingo node dashboards and the
 Bursa KES agent dashboard when they are installed. The menu keeps the time
 range and the template variables; a variable carries over only to a dashboard
-that defines one with the same name, such as `$datasource`.
+that defines one with the same name, such as `$datasource`. Grafana lists the
+menu by title, so each title starts with a number that orders the suite: the
+Dingo node dashboards 01 to 07, these three 08 to 10 and the Bursa KES agent
+dashboard 11.
 
 On DingoNodes, the **Forging** column of the Dingo Health table shows
 `open ›` for block producers and links to Forging Health for that pod and
