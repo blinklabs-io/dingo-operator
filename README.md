@@ -762,13 +762,19 @@ network whose blocks can be more than that apart, raise or disable it.
 
 It is also False, with reason `ChainDiverged`, when a block producer's Dingo
 has refused to forge on a chain it judged diverged from the network's. The
-operator reads the `peer_height_gap`, `primary_tip_hash_diverged` and
+operator reads the `primary_tip_hash_diverged` and
 `applied_tip_not_primary_ancestor` reasons of
 `dingo_forge_stale_tip_skip_total`, which Dingo counts only at the node's own
 leader slots, and reports the condition for six hours after the last increase.
 Relays never forge and never report it, and a Dingo without that counter is
 unaffected. `ChainDiverged` ranks below `LedgerPipelineHalted` and
-`LedgerPipelineStuck` and above `TipNotAdvancing`.
+`LedgerPipelineStuck` and above `PeerHeightGap` and `TipNotAdvancing`.
+
+When only the `peer_height_gap` reason rises, the condition is False with
+reason `PeerHeightGap` instead: an upstream is at least K blocks ahead of the
+applied tip, which is lag on the same chain or a fork and not proof of
+divergence. It is held and cleared like `ChainDiverged` and ranks between
+`ChainDiverged` and `TipNotAdvancing`.
 
 ### Termination and connection draining
 

@@ -118,16 +118,21 @@ name so the topology is never emptied. Unknown refs stay on the headless name.
   visible to the tip or the gauges: the node keeps applying blocks, on the
   wrong chain. Dingo counts each such refusal in
   `dingo_forge_stale_tip_skip_total{reason=...}`, only at the node's own leader
-  slots. The reasons `peer_height_gap`, `primary_tip_hash_diverged` and
-  `applied_tip_not_primary_ancestor` mean divergence; the others (unapplied gap,
-  stale applied tip, shared KES signer without upstream, ...) do not and are not
-  read. When any of them rises against an in-memory per-node baseline the
-  condition turns False with reason `ChainDiverged` and `Degraded` is set. The
+  slots. The reasons `primary_tip_hash_diverged` and
+  `applied_tip_not_primary_ancestor` mean divergence. `peer_height_gap` (an
+  upstream at least K blocks ahead of the applied tip) is lag on the same chain
+  or a fork and is not proof of divergence; it is read but reported apart. The
+  others (unapplied gap, stale applied tip, shared KES signer without upstream,
+  ...) are not read. When a divergence reason rises against an in-memory
+  per-node baseline the condition turns False with reason `ChainDiverged` and
+  `Degraded` is set; when only `peer_height_gap` rises it turns False with
+  reason `PeerHeightGap`, with the same baseline and hold. The
   first observation after an operator start, and a counter that decreased (the
   pod restarted), only set the baseline; nothing is added to status or the CRD.
   Because a flat counter does not show recovery (no leader slot may be due), the
   report holds for six hours after the last increase and then clears. The
-  ranking is Halted, Stuck, `ChainDiverged`, then `TipNotAdvancing`. A scrape
+  ranking is Halted, Stuck, `ChainDiverged`, `PeerHeightGap`, then
+  `TipNotAdvancing`. A scrape
   without the series (an older Dingo image) changes nothing. Relays have no
   forger and never report it. The message names the reasons and carries no
   counts or times, so status does not change while the counters do not.

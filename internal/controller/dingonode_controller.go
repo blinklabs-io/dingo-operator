@@ -75,8 +75,12 @@ const (
 	// reasonChainDiverged marks a node whose Dingo refused to forge because it
 	// judged its chain diverged from the network's.
 	reasonChainDiverged = "ChainDiverged"
-	// defaultChainDivergedHold is how long ChainDiverged stays reported after
-	// the divergence counters last increased.
+	// reasonPeerHeightGap marks a node whose Dingo refused to forge because an
+	// upstream is at least K blocks ahead of its applied tip. That is lag on
+	// the same chain or a fork, so it is reported apart from ChainDiverged.
+	reasonPeerHeightGap = "PeerHeightGap"
+	// defaultChainDivergedHold is how long ChainDiverged and PeerHeightGap stay
+	// reported after their counters last increased.
 	defaultChainDivergedHold = 6 * time.Hour
 
 	metricsPort = 12798
@@ -1402,7 +1406,8 @@ func (r *DingoNodeReconciler) refreshForgeStatus(
 	); r.Recorder != nil && cond != nil &&
 		previousReason != cond.Reason &&
 		(cond.Reason == reasonTipNotAdvancing ||
-			cond.Reason == reasonChainDiverged) {
+			cond.Reason == reasonChainDiverged ||
+			cond.Reason == reasonPeerHeightGap) {
 		r.Recorder.Eventf(
 			dn, nil, corev1.EventTypeWarning, cond.Reason,
 			"ObserveTip", "%s", cond.Message,
@@ -1601,14 +1606,23 @@ type chainDivergenceState struct {
 	reasons map[string]struct{}
 }
 
-// chainDivergence is a diverged chain Dingo refused to forge on.
+// chainDivergence is a refusal to forge that Dingo counted, by reason.
 type chainDivergence struct {
 	reasons []string
 }
 
-// observeChainDivergence reports the divergence reasons whose counters
-// dingo_forge_stale_tip_skip_total rose, and keeps reporting them until the
-// counters have stayed flat for defaultChainDivergedHold.
+// divergent returns the reasons that are evidence of a diverged chain, leaving
+// out peer_height_gap, which lag on the same chain also causes.
+func (d *chainDivergence) divergent() []string {
+	return slices.DeleteFunc(slices.Clone(d.reasons), func(r string) bool {
+		return !slices.Contains(forgestatus.DivergenceReasons, r)
+	})
+}
+
+// observeChainDivergence reports the reasons whose counters
+// dingo_forge_stale_tip_skip_total rose (the divergence reasons and
+// peer_height_gap), and keeps reporting them until the counters have stayed
+// flat for defaultChainDivergedHold.
 //
 // Dingo counts a refusal only at the node's own leader slots, so a flat
 // counter is not evidence of recovery: a diverged node with no leader slot
@@ -1692,7 +1706,8 @@ func (r *DingoNodeReconciler) forgetChainDivergence(key types.NamespacedName) {
 // adopts the result, so the condition is surfaced rather than folded into
 // Ready: the pod is genuinely ready, and the chain is genuinely not advancing.
 // Halted is terminal and ranks above stuck; a diverged chain ranks above a
-// stalled tip, which it usually explains.
+// stalled tip, which it usually explains. A peer height gap ranks below a
+// diverged chain and above a stalled tip.
 func setPipelineCondition(
 	dn *dingov1alpha1.DingoNode,
 	st *forgestatus.Status,
@@ -1723,15 +1738,22 @@ func setPipelineCondition(
 			"node metrics do not include ledger pipeline health gauges",
 		)
 		return
-	case diverged != nil:
+	case diverged != nil && len(diverged.divergent()) > 0:
 		cond.Status = metav1.ConditionFalse
 		cond.Reason = reasonChainDiverged
 		cond.Message = fmt.Sprintf(
 			"dingo refused to forge on a chain it judged diverged (%s); the "+
 				"node follows a different chain than its peers and requires "+
 				"operator intervention",
-			strings.Join(diverged.reasons, ", "),
+			strings.Join(diverged.divergent(), ", "),
 		)
+	case diverged != nil:
+		cond.Status = metav1.ConditionFalse
+		cond.Reason = reasonPeerHeightGap
+		cond.Message = "dingo refused to forge because an upstream is at " +
+			"least K blocks ahead of the applied tip (" +
+			forgestatus.ReasonPeerHeightGap + "); the node is lagging or on " +
+			"a fork, which is not proof of a diverged chain"
 	case stall != nil:
 		cond.Status = metav1.ConditionFalse
 		cond.Reason = reasonTipNotAdvancing

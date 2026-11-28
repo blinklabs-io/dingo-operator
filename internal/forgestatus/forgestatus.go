@@ -57,20 +57,23 @@ const (
 	metricStaleTipSkip = "dingo_forge_stale_tip_skip_total"
 )
 
-// Reasons of dingo_forge_stale_tip_skip_total that mean the node follows the
-// wrong chain. The counter has other reasons (an unapplied block gap, a stale
-// applied tip, a shared KES signer without upstream, ...): they describe a
-// node that is behind or cannot forge, not one on a diverged chain, and are
-// not read.
+// Reasons of dingo_forge_stale_tip_skip_total that are read. The counter has
+// other reasons (an unapplied block gap, a stale applied tip, a shared KES
+// signer without upstream, ...): they describe a node that is behind or cannot
+// forge, and are not read.
+//
+// ReasonPeerHeightGap means a corroborated upstream is at least K blocks ahead
+// of the applied tip. That is lag on the same chain or a fork, so it is not
+// evidence of divergence. The other two are.
 const (
 	ReasonPeerHeightGap                = "peer_height_gap"
 	ReasonPrimaryTipHashDiverged       = "primary_tip_hash_diverged"
 	ReasonAppliedTipNotPrimaryAncestor = "applied_tip_not_primary_ancestor"
 )
 
-// DivergenceReasons lists the divergence reasons in a stable order.
+// DivergenceReasons lists, in a stable order, the reasons that are evidence of
+// a chain diverged from the network's.
 var DivergenceReasons = []string{
-	ReasonPeerHeightGap,
 	ReasonPrimaryTipHashDiverged,
 	ReasonAppliedTipNotPrimaryAncestor,
 }
@@ -107,9 +110,10 @@ type Status struct {
 	// OpCertUnloaded is set when dingo_forge_opcert_counter_loaded is NaN: the
 	// node has no opcert loaded, and HasOpCertCounter stays false.
 	OpCertUnloaded bool
-	// ChainDivergence holds the value of each divergence reason of
-	// dingo_forge_stale_tip_skip_total that the scrape carried; HasChainDivergence
-	// reports whether any was present. Both are unset for a Dingo that predates
+	// ChainDivergence holds the value of each read reason of
+	// dingo_forge_stale_tip_skip_total that the scrape carried (the
+	// DivergenceReasons and ReasonPeerHeightGap); HasChainDivergence reports
+	// whether any was present. Both are unset for a Dingo that predates
 	// the counter.
 	ChainDivergence    map[string]float64
 	HasChainDivergence bool
@@ -248,9 +252,10 @@ func Parse(r io.Reader) (*Status, error) {
 }
 
 // addStaleTipSkip records one reason of dingo_forge_stale_tip_skip_total when
-// it is a divergence reason.
+// it is one that is read.
 func (s *Status) addStaleTipSkip(reason string, v float64) {
-	if !slices.Contains(DivergenceReasons, reason) {
+	if reason != ReasonPeerHeightGap &&
+		!slices.Contains(DivergenceReasons, reason) {
 		return
 	}
 	if s.ChainDivergence == nil {

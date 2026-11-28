@@ -30,7 +30,7 @@ import (
 	"github.com/blinklabs-io/dingo-operator/internal/forgestatus"
 )
 
-func divergenceStatus(gap, hash, ancestor float64) *forgestatus.Status {
+func divergenceStatus(hash, ancestor, gap float64) *forgestatus.Status {
 	st := tipStatus(1000)
 	st.HasChainDivergence = true
 	st.ChainDivergence = map[string]float64{
@@ -80,7 +80,7 @@ func TestChainDivergedOnCounterIncrease(t *testing.T) {
 	cond := pipelineCond(t, dn)
 	assert.Equal(t, metav1.ConditionFalse, cond.Status)
 	assert.Equal(t, "ChainDiverged", cond.Reason)
-	assert.Contains(t, cond.Message, forgestatus.ReasonPeerHeightGap)
+	assert.Contains(t, cond.Message, forgestatus.ReasonPrimaryTipHashDiverged)
 	assert.Contains(t, cond.Message, "refused to forge")
 	assert.NotContains(
 		t,
@@ -99,7 +99,7 @@ func TestChainDivergedNamesEveryIncreasedReason(t *testing.T) {
 	r, fetcher, _, dn := newDivergenceFixture(divergenceStatus(0, 0, 0))
 	r.refreshForgeStatus(context.Background(), dn)
 
-	fetcher.st = advancingTip(divergenceStatus(0, 1, 3), 1001)
+	fetcher.st = advancingTip(divergenceStatus(1, 3, 0), 1001)
 	r.refreshForgeStatus(context.Background(), dn)
 
 	cond := pipelineCond(t, dn)
@@ -216,10 +216,10 @@ func TestChainDivergedIgnoresOtherStaleTipSkipReasons(t *testing.T) {
 			"cardano_node_metrics_slotNum_int " + strconv.Itoa(1000+gap+other),
 			"dingo_ledger_pipeline_stuck 0",
 			"dingo_ledger_pipeline_halted 0",
-			`dingo_forge_stale_tip_skip_total{reason="peer_height_gap"} ` + strconv.Itoa(
+			`dingo_forge_stale_tip_skip_total{reason="peer_height_gap"} 0`,
+			`dingo_forge_stale_tip_skip_total{reason="primary_tip_hash_diverged"} ` + strconv.Itoa(
 				gap,
 			),
-			`dingo_forge_stale_tip_skip_total{reason="primary_tip_hash_diverged"} 0`,
 			`dingo_forge_stale_tip_skip_total{reason="applied_tip_not_primary_ancestor"} 0`,
 			`dingo_forge_stale_tip_skip_total{reason="unapplied_block_gap"} ` + strconv.Itoa(
 				other,
@@ -554,5 +554,101 @@ func TestChainDivergedForgottenWhenScaledToZero(t *testing.T) {
 	fetcher.st = advancingTip(divergenceStatus(6, 0, 0), 1002)
 	r.refreshForgeStatus(context.Background(), dn)
 
+	assert.Equal(t, "Following", pipelineCond(t, dn).Reason)
+}
+
+// peer_height_gap fires when a corroborated upstream is K blocks ahead, which
+// lag on the same chain also causes; it must not be reported as divergence.
+func TestPeerHeightGapIsNotChainDivergence(t *testing.T) {
+	t.Parallel()
+	r, fetcher, _, dn := newDivergenceFixture(divergenceStatus(0, 0, 5))
+	r.refreshForgeStatus(context.Background(), dn)
+	require.Equal(t, "Following", pipelineCond(t, dn).Reason)
+
+	fetcher.st = advancingTip(divergenceStatus(0, 0, 6), 1001)
+	r.refreshForgeStatus(context.Background(), dn)
+
+	cond := pipelineCond(t, dn)
+	assert.Equal(t, metav1.ConditionFalse, cond.Status)
+	assert.Equal(t, "PeerHeightGap", cond.Reason)
+	assert.Contains(t, cond.Message, "at least K blocks ahead")
+	assert.Contains(t, cond.Message, "not proof")
+	assert.NotContains(t, cond.Message, "requires operator intervention")
+	assert.True(
+		t,
+		meta.IsStatusConditionTrue(dn.Status.Conditions, condDegraded),
+	)
+}
+
+func TestChainDivergedEveryDivergenceReasonAlone(t *testing.T) {
+	t.Parallel()
+	for name, st := range map[string]func(float64) *forgestatus.Status{
+		forgestatus.ReasonPrimaryTipHashDiverged: func(v float64) *forgestatus.Status {
+			return divergenceStatus(v, 0, 0)
+		},
+		forgestatus.ReasonAppliedTipNotPrimaryAncestor: func(v float64) *forgestatus.Status {
+			return divergenceStatus(0, v, 0)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, fetcher, _, dn := newDivergenceFixture(st(1))
+			r.refreshForgeStatus(context.Background(), dn)
+			fetcher.st = advancingTip(st(2), 1001)
+			r.refreshForgeStatus(context.Background(), dn)
+
+			cond := pipelineCond(t, dn)
+			assert.Equal(t, "ChainDiverged", cond.Reason)
+			assert.Contains(t, cond.Message, name)
+		})
+	}
+}
+
+func TestChainDivergedOutranksPeerHeightGap(t *testing.T) {
+	t.Parallel()
+	r, fetcher, _, dn := newDivergenceFixture(divergenceStatus(0, 0, 5))
+	r.refreshForgeStatus(context.Background(), dn)
+
+	fetcher.st = advancingTip(divergenceStatus(1, 0, 6), 1001)
+	r.refreshForgeStatus(context.Background(), dn)
+
+	cond := pipelineCond(t, dn)
+	assert.Equal(t, "ChainDiverged", cond.Reason)
+	assert.Contains(t, cond.Message, forgestatus.ReasonPrimaryTipHashDiverged)
+	assert.NotContains(t, cond.Message, forgestatus.ReasonPeerHeightGap)
+}
+
+// A gap seen first and a divergence seen later share one hold; the report
+// moves from PeerHeightGap to ChainDiverged and does not move back.
+func TestPeerHeightGapUpgradesToChainDiverged(t *testing.T) {
+	t.Parallel()
+	r, fetcher, clock, dn := newDivergenceFixture(divergenceStatus(0, 0, 5))
+	r.refreshForgeStatus(context.Background(), dn)
+	fetcher.st = advancingTip(divergenceStatus(0, 0, 6), 1001)
+	r.refreshForgeStatus(context.Background(), dn)
+	require.Equal(t, "PeerHeightGap", pipelineCond(t, dn).Reason)
+
+	clock.now = clock.now.Add(time.Minute)
+	fetcher.st = advancingTip(divergenceStatus(0, 1, 6), 1002)
+	r.refreshForgeStatus(context.Background(), dn)
+	require.Equal(t, "ChainDiverged", pipelineCond(t, dn).Reason)
+
+	clock.now = clock.now.Add(time.Minute)
+	fetcher.st = advancingTip(divergenceStatus(0, 1, 6), 1003)
+	r.refreshForgeStatus(context.Background(), dn)
+	assert.Equal(t, "ChainDiverged", pipelineCond(t, dn).Reason)
+}
+
+func TestPeerHeightGapClearsAfterHold(t *testing.T) {
+	t.Parallel()
+	r, fetcher, clock, dn := newDivergenceFixture(divergenceStatus(0, 0, 5))
+	r.refreshForgeStatus(context.Background(), dn)
+	fetcher.st = advancingTip(divergenceStatus(0, 0, 6), 1001)
+	r.refreshForgeStatus(context.Background(), dn)
+	require.Equal(t, "PeerHeightGap", pipelineCond(t, dn).Reason)
+
+	clock.now = clock.now.Add(defaultChainDivergedHold + time.Second)
+	fetcher.st = advancingTip(divergenceStatus(0, 0, 6), 1002)
+	r.refreshForgeStatus(context.Background(), dn)
 	assert.Equal(t, "Following", pipelineCond(t, dn).Reason)
 }
