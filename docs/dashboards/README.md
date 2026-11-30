@@ -31,11 +31,15 @@ and Rotations Applied panels then show a row or series per pool, labelled with
 the pod and a shortened pool ID. A producer with one pool shows as before.
 
 The screenshots below were rendered from synthetic metrics for one network
-with two relays, an API node and a block producer.
+with two relays, an API node and a block producer that forges for two pools.
 
 | Operator | DingoNodes | Forging Health |
 |----------|------------|----------------|
 | [![Operator dashboard](screenshots/dingo-operator.png)](screenshots/dingo-operator.png) | [![DingoNodes dashboard](screenshots/dingonodes.png)](screenshots/dingonodes.png) | [![Forging Health dashboard](screenshots/dingo-forging-health.png)](screenshots/dingo-forging-health.png) |
+
+| Prometheus selector | Dingo menu | Per-pool KES rows |
+|---------------------|------------|-------------------|
+| [![Prometheus datasource selector](screenshots/datasource-selector.png)](screenshots/datasource-selector.png) | [![Dingo dashboard menu](screenshots/dingo-menu.png)](screenshots/dingo-menu.png) | [![KES Rotation Timeline with a row per pool](screenshots/kes-per-pool.png)](screenshots/kes-per-pool.png) |
 
 `alerts.yaml` holds the Prometheus rules and `alerts_test.yaml` their
 [promtool](https://prometheus.io/docs/prometheus/latest/configuration/unit_testing_rules/)
