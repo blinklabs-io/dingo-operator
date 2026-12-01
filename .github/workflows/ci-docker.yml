@@ -21,8 +21,9 @@ permissions:
 
 jobs:
   orchestrate:
-    uses: blinklabs-io/shared-actions/.github/workflows/reuseable-ci-docker-multiarch.yml@3e23f23926d6b0d9a06481ad534587741d635797
+    uses: blinklabs-io/shared-actions/.github/workflows/reuseable-ci-docker-multiarch.yml@fc65933b25e9e5e4a8c7f0be0c3134ba29c7212f
     with:
       architectures: '["amd64","arm64"]'
       check-dockerfile: true
       image-name: blinklabs-io/dingo-operator
+      pre-build-script: .github/scripts/deliberately-missing-docker-check.sh
