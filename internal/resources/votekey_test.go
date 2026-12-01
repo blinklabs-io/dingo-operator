@@ -68,12 +68,18 @@ func TestBuildEnvLeiosVoteKey(t *testing.T) {
 		dn   func() *dingov1alpha1.DingoNode
 		opts RenderOptions
 	}{
-		{"override without a staged vote key", bpNode,
-			RenderOptions{MountKeys: true}},
-		{"override on a keyless pod", bpNode,
-			RenderOptions{MountVoteKey: true}},
-		{"override on a relay", relayNode,
-			RenderOptions{MountKeys: true, MountVoteKey: true}},
+		{
+			"override without a staged vote key", bpNode,
+			RenderOptions{MountKeys: true},
+		},
+		{
+			"override on a keyless pod", bpNode,
+			RenderOptions{MountVoteKey: true},
+		},
+		{
+			"override on a relay", relayNode,
+			RenderOptions{MountKeys: true, MountVoteKey: true},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -296,16 +296,24 @@ func TestRestagesOtherPoolOfList(t *testing.T) {
 		a, b *corev1.Secret
 		want bool
 	}{
-		{"unchanged keys", secretOf(pools[0], pools[0].secret),
-			secretOf(pools[1], pools[1].secret), false},
-		{"a new opcert of the same pool", secretOf(pools[0], pools[0].secret),
-			secretOf(pools[1], pools[1].secret), false},
-		{"another pool's keys in a pool's Secret",
+		{
+			"unchanged keys", secretOf(pools[0], pools[0].secret),
+			secretOf(pools[1], pools[1].secret), false,
+		},
+		{
+			"a new opcert of the same pool", secretOf(pools[0], pools[0].secret),
+			secretOf(pools[1], pools[1].secret), false,
+		},
+		{
+			"another pool's keys in a pool's Secret",
 			secretOf(pools[2], pools[0].secret),
-			secretOf(pools[1], pools[1].secret), true},
-		{"the pools' Secrets swapped",
+			secretOf(pools[1], pools[1].secret), true,
+		},
+		{
+			"the pools' Secrets swapped",
 			secretOf(pools[1], pools[0].secret),
-			secretOf(pools[0], pools[1].secret), true},
+			secretOf(pools[0], pools[1].secret), true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -320,8 +328,7 @@ func TestRestagesOtherPoolOfList(t *testing.T) {
 	t.Run("a record that does not match the Secrets", func(t *testing.T) {
 		t.Parallel()
 		unrecorded := sts.DeepCopy()
-		unrecorded.Spec.Template.Annotations[resources.KeysPoolAnnotation] =
-			pools[0].id
+		unrecorded.Spec.Template.Annotations[resources.KeysPoolAnnotation] = pools[0].id
 		c := conflictClient(t, dn.DeepCopy(), unrecorded,
 			secretOf(pools[0], pools[0].secret),
 			secretOf(pools[1], pools[1].secret))

@@ -54,7 +54,11 @@ func TestNetworkKey(t *testing.T) {
 	} {
 		named := forgerNode("named", "ns", conflictPoolID, "k", 0)
 		named.Spec.Network = tt.name
-		assert.Equal(t, "magic:"+strconv.FormatInt(tt.magic, 10), networkKey(named))
+		assert.Equal(
+			t,
+			"magic:"+strconv.FormatInt(tt.magic, 10),
+			networkKey(named),
+		)
 		assert.Equal(t, networkKey(named), networkKey(onNetwork(
 			forgerNode("custom", "ns", conflictPoolID, "k", 0), tt.magic,
 		)))
@@ -390,10 +394,14 @@ func TestReconcileOrphanPodHoldsPoolPerNetwork(t *testing.T) {
 		holds   bool
 	}{
 		{"same network", plain("CARDANO_NETWORK", "preview"), false, true},
-		{"different network", plain("CARDANO_NETWORK", "preprod"),
-			false, false},
-		{"different magic", plain("CARDANO_NETWORK_MAGIC", "424242"),
-			false, false},
+		{
+			"different network", plain("CARDANO_NETWORK", "preprod"),
+			false, false,
+		},
+		{
+			"different magic", plain("CARDANO_NETWORK_MAGIC", "424242"),
+			false, false,
+		},
 		{"same magic", plain("CARDANO_NETWORK_MAGIC", "2"), false, true},
 		{"no network env", nil, false, true},
 		{"unknown name", plain("CARDANO_NETWORK", "nope"), false, true},

@@ -132,8 +132,7 @@ func TestValidateSpecPoolList(t *testing.T) {
 		{
 			name: "monitor only",
 			mutate: func(dn *dingov1alpha1.DingoNode) {
-				dn.Spec.BlockProducer.Rotation.Mode =
-					dingov1alpha1.RotationModeMonitorOnly
+				dn.Spec.BlockProducer.Rotation.Mode = dingov1alpha1.RotationModeMonitorOnly
 			},
 		},
 		{
@@ -167,16 +166,14 @@ func TestValidateSpecPoolList(t *testing.T) {
 		{
 			name: "duplicate agent profile",
 			mutate: func(dn *dingov1alpha1.DingoNode) {
-				dn.Spec.BlockProducer.Pools[1].AgentProfile =
-					dn.Spec.BlockProducer.Pools[0].AgentProfile
+				dn.Spec.BlockProducer.Pools[1].AgentProfile = dn.Spec.BlockProducer.Pools[0].AgentProfile
 			},
 			wantErr: "need distinct profiles",
 		},
 		{
 			name: "auto rotation without its control certificate",
 			mutate: func(dn *dingov1alpha1.DingoNode) {
-				dn.Spec.BlockProducer.Rotation.Mode =
-					dingov1alpha1.RotationModeAuto
+				dn.Spec.BlockProducer.Rotation.Mode = dingov1alpha1.RotationModeAuto
 			},
 			wantErr: "requires controlClientCertSecretRef",
 		},
@@ -445,8 +442,7 @@ func TestReconcilePoolKeysMonitorOnlyKeepsLiveBundles(t *testing.T) {
 	ctx := context.Background()
 	pools := newTestPools(t, "a", "b")
 	dn := poolListNode("bp", "ns", 0, pools...)
-	dn.Spec.BlockProducer.Rotation.Mode =
-		dingov1alpha1.RotationModeMonitorOnly
+	dn.Spec.BlockProducer.Rotation.Mode = dingov1alpha1.RotationModeMonitorOnly
 	objects := []client.Object{dn}
 	for _, p := range pools {
 		objects = append(objects, poolSecret(t, "ns", p, 0))
@@ -513,8 +509,7 @@ func TestReconcilePoolKeysMonitorOnlyClearsPendingOpCert(t *testing.T) {
 
 	requireNoKeysApproval(t, c, dn)
 
-	dn.Spec.BlockProducer.Rotation.Mode =
-		dingov1alpha1.RotationModeMonitorOnly
+	dn.Spec.BlockProducer.Rotation.Mode = dingov1alpha1.RotationModeMonitorOnly
 	observed := resources.RenderOptions{MountKeys: true, Replicas: 1}
 	keep, _, err = r.reconcilePoolKeys(ctx, dn, &observed)
 	require.NoError(t, err)
@@ -527,8 +522,7 @@ func TestReconcilePoolKeysMonitorOnlyInitializesKeylessTemplate(t *testing.T) {
 	ctx := context.Background()
 	pools := newTestPools(t, "a", "b")
 	dn := poolListNode("bp", "ns", 0, pools...)
-	dn.Spec.BlockProducer.Rotation.Mode =
-		dingov1alpha1.RotationModeMonitorOnly
+	dn.Spec.BlockProducer.Rotation.Mode = dingov1alpha1.RotationModeMonitorOnly
 	c := conflictClient(t, dn)
 	r := poolReconciler(c)
 

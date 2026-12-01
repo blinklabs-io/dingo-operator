@@ -100,23 +100,32 @@ func TestReconcileForgedOrphanDoesNotHaltForger(t *testing.T) {
 			pod, _ := forgedWorkload(pool)
 			return []client.Object{pod}
 		}},
-		{"pod controlled by a missing StatefulSet", func(pool string) []client.Object {
-			pod, _ := forgedWorkload(pool)
-			setController(pod, "apps/v1", "StatefulSet", "evil", "gone-uid")
-			return []client.Object{pod}
-		}},
-		{"pod controlled by a StatefulSet no DingoNode controls", func(pool string) []client.Object {
-			pod, sts := forgedWorkload(pool)
-			sts.Spec.Replicas = new(int32)
-			setController(pod, "apps/v1", "StatefulSet", sts.Name, sts.UID)
-			return []client.Object{pod, sts}
-		}},
-		{"StatefulSet controlled by a missing DingoNode", func(pool string) []client.Object {
-			_, sts := forgedWorkload(pool)
-			setController(sts, dingov1alpha1.GroupVersion.String(),
-				"DingoNode", "evil", "gone-uid")
-			return []client.Object{sts}
-		}},
+		{
+			"pod controlled by a missing StatefulSet",
+			func(pool string) []client.Object {
+				pod, _ := forgedWorkload(pool)
+				setController(pod, "apps/v1", "StatefulSet", "evil", "gone-uid")
+				return []client.Object{pod}
+			},
+		},
+		{
+			"pod controlled by a StatefulSet no DingoNode controls",
+			func(pool string) []client.Object {
+				pod, sts := forgedWorkload(pool)
+				sts.Spec.Replicas = new(int32)
+				setController(pod, "apps/v1", "StatefulSet", sts.Name, sts.UID)
+				return []client.Object{pod, sts}
+			},
+		},
+		{
+			"StatefulSet controlled by a missing DingoNode",
+			func(pool string) []client.Object {
+				_, sts := forgedWorkload(pool)
+				setController(sts, dingov1alpha1.GroupVersion.String(),
+					"DingoNode", "evil", "gone-uid")
+				return []client.Object{sts}
+			},
+		},
 		{"StatefulSet with no controller", func(pool string) []client.Object {
 			_, sts := forgedWorkload(pool)
 			return []client.Object{sts}
@@ -247,16 +256,24 @@ func TestReconcileNewerNodeUnownedWorkloadDoesNotHalt(t *testing.T) {
 		{"StatefulSet with the name", false, false, "", true, 1},
 		{"StatefulSet the newer node controls", true, false, "", true, 0},
 		// The StatefulSet is at zero; its pod still runs.
-		{"pod of the StatefulSet the newer node controls", true, true, "",
-			true, 0},
-		{"pod naming that StatefulSet with another UID", true, true,
-			"other-uid", true, 1},
+		{
+			"pod of the StatefulSet the newer node controls", true, true, "",
+			true, 0,
+		},
+		{
+			"pod naming that StatefulSet with another UID", true, true,
+			"other-uid", true, 1,
+		},
 		// A poolId is public: claiming it in another namespace proves no
 		// custody of the pool's keys.
-		{"StatefulSet the newer node controls, poolId only", true, false,
-			"", false, 1},
-		{"pod of the StatefulSet the newer node controls, poolId only",
-			true, true, "", false, 1},
+		{
+			"StatefulSet the newer node controls, poolId only", true, false,
+			"", false, 1,
+		},
+		{
+			"pod of the StatefulSet the newer node controls, poolId only",
+			true, true, "", false, 1,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -346,7 +363,10 @@ func TestReconcileLegacyPodHoldsSameKeysBundle(t *testing.T) {
 			require.True(t, forging(t, c, moved))
 			pod := stagedPod(t, c, moved)
 			delete(pod.Annotations, resources.KeysPoolAnnotation)
-			require.NotEmpty(t, pod.Annotations[resources.KeysChecksumAnnotation])
+			require.NotEmpty(
+				t,
+				pod.Annotations[resources.KeysChecksumAnnotation],
+			)
 			var sts appsv1.StatefulSet
 			require.NoError(t, c.Get(
 				ctx, client.ObjectKeyFromObject(moved), &sts,
@@ -434,7 +454,9 @@ func TestReconcileOlderHaltsForNewerPodAfterNewerHalts(t *testing.T) {
 
 // poolKeyBundles returns a pool and two different valid key bundles for it,
 // such as an opcert re-issued with the next counter.
-func poolKeyBundles(t *testing.T) (string, map[string][]byte, map[string][]byte) {
+func poolKeyBundles(
+	t *testing.T,
+) (string, map[string][]byte, map[string][]byte) {
 	t.Helper()
 	keys, err := devnet.GeneratePoolKeys(rand.Reader)
 	require.NoError(t, err)

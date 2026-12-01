@@ -241,8 +241,7 @@ func TestAutoRotateSkips(t *testing.T) {
 		{
 			name: "assisted mode",
 			mutate: func(f *rotateFixture) {
-				f.dn.Spec.BlockProducer.Rotation.Mode =
-					dingov1alpha1.RotationModeAssisted
+				f.dn.Spec.BlockProducer.Rotation.Mode = dingov1alpha1.RotationModeAssisted
 			},
 		},
 		{
@@ -425,8 +424,7 @@ func TestAutoRotateBacksOffAfterFailure(t *testing.T) {
 // next attempt succeed instead of requesting a different, ungranted key.
 func TestAutoRotateReusesBursaGrantedKey(t *testing.T) {
 	f := newRotateFixture(t)
-	f.dn.Spec.BlockProducer.Rotation.ColdSigner.Type =
-		dingov1alpha1.ColdSignerBursa
+	f.dn.Spec.BlockProducer.Rotation.ColdSigner.Type = dingov1alpha1.ColdSignerBursa
 	f.issuer.err = errors.New("KES verification key is not granted")
 	ctx := context.Background()
 
@@ -639,8 +637,7 @@ func TestReconcileInvalidSpecNeverIssues(t *testing.T) {
 	}{
 		{"mainnet secret signer", time.Minute, func(dn *dingov1alpha1.DingoNode) {
 			dn.Spec.Network = "mainnet"
-			dn.Spec.BlockProducer.Rotation.ColdSigner.Type =
-				dingov1alpha1.ColdSignerSecret
+			dn.Spec.BlockProducer.Rotation.ColdSigner.Type = dingov1alpha1.ColdSignerSecret
 		}},
 		// Rejected for a field Auto rotation does not read, on a known
 		// network, so a refreshed counter alone would let it issue.
@@ -855,14 +852,13 @@ func TestIssuerForSendsBursaProfile(t *testing.T) {
 					}),
 				},
 			}))
-			f.dn.Spec.BlockProducer.Rotation.ColdSigner =
-				dingov1alpha1.ColdSignerSpec{
-					Type:          dingov1alpha1.ColdSignerBursa,
-					Endpoint:      srv.URL,
-					MTLSSecretRef: "signer-mtls",
-					ColdKeyHash:   strings.Repeat("ab", 28),
-					Profile:       tc.profile,
-				}
+			f.dn.Spec.BlockProducer.Rotation.ColdSigner = dingov1alpha1.ColdSignerSpec{
+				Type:          dingov1alpha1.ColdSignerBursa,
+				Endpoint:      srv.URL,
+				MTLSSecretRef: "signer-mtls",
+				ColdKeyHash:   strings.Repeat("ab", 28),
+				Profile:       tc.profile,
+			}
 
 			issuer, err := f.r.issuerFor(ctx, f.dn)
 			require.NoError(t, err)

@@ -226,8 +226,7 @@ func TestPoolListKeepsPodsForChangeThatKeepsTheAgent(t *testing.T) {
 			)
 		}},
 		{"client certificate", func(dn *dingov1alpha1.DingoNode) {
-			dn.Spec.BlockProducer.SigningAgent.ClientCertSecretRef =
-				"agent-client"
+			dn.Spec.BlockProducer.SigningAgent.ClientCertSecretRef = "agent-client"
 		}},
 	}
 	for _, tt := range tests {

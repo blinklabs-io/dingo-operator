@@ -20,13 +20,12 @@ import (
 	"testing"
 	"time"
 
+	dingov1alpha1 "github.com/blinklabs-io/dingo-operator/api/v1alpha1"
+	"github.com/blinklabs-io/dingo-operator/internal/onchain"
 	"github.com/blinklabs-io/gouroboros/ledger/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
-	dingov1alpha1 "github.com/blinklabs-io/dingo-operator/api/v1alpha1"
-	"github.com/blinklabs-io/dingo-operator/internal/onchain"
 )
 
 // addrOnChain records the address of every query and answers per call: a call
@@ -284,7 +283,13 @@ func TestOnChainCounterLowerReadingKeepsStored(t *testing.T) {
 		r := &DingoNodeReconciler{Client: c, Scheme: c.Scheme(), OnChain: stub}
 		r.refreshOnChainCounter(context.Background(), dn)
 		assert.Equal(t, 1, stub.calls)
-		lower, higher := poolStatus(dn, pools[0].id), poolStatus(dn, pools[1].id)
+		lower, higher := poolStatus(
+			dn,
+			pools[0].id,
+		), poolStatus(
+			dn,
+			pools[1].id,
+		)
 		assert.Equal(t, int64(9), lower.OnChainCounter)
 		assert.True(t, lower.OnChainCounterAt.Equal(&was))
 		assert.Equal(t, int64(12), higher.OnChainCounter)
