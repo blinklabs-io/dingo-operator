@@ -535,10 +535,10 @@ func TestAutoRotatePoolsSecretColdSignerMainnetRefused(t *testing.T) {
 	t.Parallel()
 	secretSigner := func(network string) *dingov1alpha1.DingoNode {
 		dn := poolAutoNode(t, network, "a")
-		dn.Spec.BlockProducer.Rotation.ColdSigner =
-			dingov1alpha1.ColdSignerSpec{
-				Type: dingov1alpha1.ColdSignerSecret, SecretRef: "cold",
-			}
+		dn.Spec.BlockProducer.Rotation.ColdSigner = dingov1alpha1.ColdSignerSpec{
+			Type:      dingov1alpha1.ColdSignerSecret,
+			SecretRef: "cold",
+		}
 		return dn
 	}
 	require.NoError(t, validateSpec(secretSigner("preview")))
@@ -849,7 +849,10 @@ func TestReconcilePoolKeysHoldsTemplateForRecordedInstall(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, keep)
 	require.Contains(t, initial.KeysPool, a.id)
-	require.NoError(t, f.c.Create(ctx, resources.BuildStatefulSet(f.dn, initial)))
+	require.NoError(
+		t,
+		f.c.Create(ctx, resources.BuildStatefulSet(f.dn, initial)),
+	)
 
 	f.denySecretWrites(a.secret)
 	f.r.autoRotate(ctx, f.dn)

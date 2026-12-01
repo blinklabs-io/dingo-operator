@@ -179,8 +179,7 @@ func TestAutoRotateThroughAgentIssuesOnce(t *testing.T) {
 func TestAutoRotateThroughAgentReusesBursaGrantedKey(t *testing.T) {
 	t.Parallel()
 	f := newAgentRotateFixture(t, nil)
-	f.dn.Spec.BlockProducer.Rotation.ColdSigner.Type =
-		dingov1alpha1.ColdSignerBursa
+	f.dn.Spec.BlockProducer.Rotation.ColdSigner.Type = dingov1alpha1.ColdSignerBursa
 	f.issuer.err = errors.New("KES verification key is not granted")
 	ctx := context.Background()
 
@@ -217,9 +216,11 @@ func TestAutoRotateThroughAgentReusesBursaGrantedKey(t *testing.T) {
 
 func attestingFixture(t *testing.T) *agentRotateFixture {
 	t.Helper()
-	f := newAgentRotateFixture(t, func(p *fakeagent.Profile) { p.Attest = true })
-	f.dn.Spec.BlockProducer.Rotation.ColdSigner.Type =
-		dingov1alpha1.ColdSignerBursa
+	f := newAgentRotateFixture(
+		t,
+		func(p *fakeagent.Profile) { p.Attest = true },
+	)
+	f.dn.Spec.BlockProducer.Rotation.ColdSigner.Type = dingov1alpha1.ColdSignerBursa
 	return f
 }
 
@@ -316,7 +317,10 @@ func bursaGrant(
 		if att != nil {
 			if agentPinned &&
 				bytes.Equal(att.SPKI, fakeagent.AttestationSPKI) &&
-				bytes.Equal(att.Signature, fakeagent.AttestationSignature(vkey)) {
+				bytes.Equal(
+					att.Signature,
+					fakeagent.AttestationSignature(vkey),
+				) {
 				return nil
 			}
 			return fmt.Errorf(
@@ -401,8 +405,7 @@ func TestAutoRotateThroughAgentRefusalKeepsAttestationReason(t *testing.T) {
 func TestAutoRotateThroughAgentWithoutAttestation(t *testing.T) {
 	t.Parallel()
 	f := newAgentRotateFixture(t, nil)
-	f.dn.Spec.BlockProducer.Rotation.ColdSigner.Type =
-		dingov1alpha1.ColdSignerBursa
+	f.dn.Spec.BlockProducer.Rotation.ColdSigner.Type = dingov1alpha1.ColdSignerBursa
 	f.issuer.err = errors.New("KES verification key is not granted")
 	ctx := context.Background()
 
@@ -419,7 +422,10 @@ func TestAutoRotateThroughAgentWithoutAttestation(t *testing.T) {
 // The attestation is for the Bursa signer alone.
 func TestAutoRotateThroughAgentSecretSignerSendsNoAttestation(t *testing.T) {
 	t.Parallel()
-	f := newAgentRotateFixture(t, func(p *fakeagent.Profile) { p.Attest = true })
+	f := newAgentRotateFixture(
+		t,
+		func(p *fakeagent.Profile) { p.Attest = true },
+	)
 
 	f.r.autoRotate(context.Background(), f.dn)
 
@@ -451,8 +457,10 @@ func TestAutoRotateThroughAgentFailureKeepsOldKey(t *testing.T) {
 		{
 			name: "agent server key does not match the pin",
 			mutate: func(f *agentRotateFixture) {
-				f.dn.Spec.BlockProducer.SigningAgent.ServerSPKISHA256 =
-					strings.Repeat("ab", sha256.Size)
+				f.dn.Spec.BlockProducer.SigningAgent.ServerSPKISHA256 = strings.Repeat(
+					"ab",
+					sha256.Size,
+				)
 			},
 			wantReason: "AgentInfoFailed",
 			wantMsg:    "does not match the pin",
@@ -478,8 +486,7 @@ func TestAutoRotateThroughAgentFailureKeepsOldKey(t *testing.T) {
 		{
 			name: "control certificate Secret missing",
 			mutate: func(f *agentRotateFixture) {
-				f.dn.Spec.BlockProducer.SigningAgent.ControlClientCertSecretRef =
-					"absent"
+				f.dn.Spec.BlockProducer.SigningAgent.ControlClientCertSecretRef = "absent"
 			},
 			wantReason: "ControlCertInvalid",
 			wantMsg:    "not found",
@@ -628,7 +635,12 @@ func TestAutoRotateThroughAgentSecretWriteFailsAfterInstall(t *testing.T) {
 	require.Equal(t, metav1.ConditionTrue, cond.Status, cond.Message)
 	assert.Equal(t, 1, f.issuer.calls, "no second opcert is issued")
 	for _, c := range f.agent.Commands()[cmdsBefore:] {
-		assert.Equal(t, "info", c.Command, "no second key is staged or installed")
+		assert.Equal(
+			t,
+			"info",
+			c.Command,
+			"no second key is staged or installed",
+		)
 	}
 	key, issue := f.agent.Active("pool-a")
 	assert.Equal(t, servedKey, key)
@@ -696,7 +708,12 @@ func TestAutoRotateThroughAgentInfoFailureDoesNotRestage(t *testing.T) {
 	assert.Contains(t, cond.Message, "connection reset")
 	assert.Equal(t, 1, f.issuer.calls, "no second opcert is issued")
 	for _, c := range f.agent.Commands()[cmdsBefore:] {
-		assert.Equal(t, "info", c.Command, "no second key is staged or installed")
+		assert.Equal(
+			t,
+			"info",
+			c.Command,
+			"no second key is staged or installed",
+		)
 	}
 	key, issue := f.agent.Active("pool-a")
 	assert.Equal(t, servedKey, key)
@@ -833,7 +850,12 @@ func assertAdoptedServed(t *testing.T, f *agentRotateFixture, cmdsBefore int) {
 	require.Equal(t, metav1.ConditionTrue, cond.Status, cond.Message)
 	assert.Equal(t, 1, f.issuer.calls, "no second opcert is issued")
 	for _, c := range f.agent.Commands()[cmdsBefore:] {
-		assert.Equal(t, "info", c.Command, "no second key is staged or installed")
+		assert.Equal(
+			t,
+			"info",
+			c.Command,
+			"no second key is staged or installed",
+		)
 	}
 	after := f.secret(t)
 	state, err := validateKeysSecret(after, f.dn)
@@ -910,7 +932,12 @@ func TestAutoRotateThroughAgentPendingAdoptionBacksOff(t *testing.T) {
 	f.r.autoRotate(context.Background(), f.dn)
 	f.r.autoRotate(context.Background(), f.dn)
 
-	assert.Len(t, f.agent.Commands()[cmdsBefore:], 1, "one info per retry interval")
+	assert.Len(
+		t,
+		f.agent.Commands()[cmdsBefore:],
+		1,
+		"one info per retry interval",
+	)
 	cond := f.issued(t)
 	require.NotNil(t, cond)
 	assert.Equal(t, metav1.ConditionFalse, cond.Status)

@@ -21,13 +21,12 @@ import (
 	"testing"
 	"time"
 
+	dingov1alpha1 "github.com/blinklabs-io/dingo-operator/api/v1alpha1"
+	"github.com/blinklabs-io/dingo-operator/internal/forgestatus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
-	dingov1alpha1 "github.com/blinklabs-io/dingo-operator/api/v1alpha1"
-	"github.com/blinklabs-io/dingo-operator/internal/forgestatus"
 )
 
 func divergenceStatus(hash, ancestor, gap float64) *forgestatus.Status {

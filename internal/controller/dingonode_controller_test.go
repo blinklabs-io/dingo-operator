@@ -58,7 +58,10 @@ type fakeForgeStatusFetcher struct {
 	err error
 }
 
-func (f fakeForgeStatusFetcher) Fetch(context.Context, string) (*forgestatus.Status, error) {
+func (f fakeForgeStatusFetcher) Fetch(
+	context.Context,
+	string,
+) (*forgestatus.Status, error) {
 	return nil, f.err
 }
 
@@ -125,14 +128,24 @@ func reconcilerFor(c client.Client) *DingoNodeReconciler {
 	return &DingoNodeReconciler{Client: c, Scheme: c.Scheme(), APIReader: c}
 }
 
-func createNamespace(t *testing.T, ctx context.Context, c client.Client, name string) {
+func createNamespace(
+	t *testing.T,
+	ctx context.Context,
+	c client.Client,
+	name string,
+) {
 	t.Helper()
 	require.NoError(t, c.Create(ctx, &corev1.Namespace{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 	}))
 }
 
-func reconcile(t *testing.T, ctx context.Context, r *DingoNodeReconciler, name, ns string) {
+func reconcile(
+	t *testing.T,
+	ctx context.Context,
+	r *DingoNodeReconciler,
+	name, ns string,
+) {
 	t.Helper()
 	_, err := r.Reconcile(ctx, ctrl.Request{
 		NamespacedName: types.NamespacedName{Name: name, Namespace: ns},
@@ -156,7 +169,14 @@ func TestReconcileRelay(t *testing.T) {
 	reconcile(t, ctx, reconcilerFor(c), "relay", "relay-ns")
 
 	sts := &appsv1.StatefulSet{}
-	require.NoError(t, c.Get(ctx, types.NamespacedName{Name: "relay", Namespace: "relay-ns"}, sts))
+	require.NoError(
+		t,
+		c.Get(
+			ctx,
+			types.NamespacedName{Name: "relay", Namespace: "relay-ns"},
+			sts,
+		),
+	)
 	require.NotNil(t, sts.Spec.Replicas)
 	assert.Equal(t, int32(2), *sts.Spec.Replicas)
 	require.Len(t, sts.OwnerReferences, 1)
@@ -164,22 +184,61 @@ func TestReconcileRelay(t *testing.T) {
 	assert.True(t, ptr.Deref(sts.OwnerReferences[0].Controller, false))
 
 	// Services and ServiceAccount exist.
-	require.NoError(t, c.Get(ctx, types.NamespacedName{Name: "relay-headless", Namespace: "relay-ns"}, &corev1.Service{}))
+	require.NoError(
+		t,
+		c.Get(
+			ctx,
+			types.NamespacedName{Name: "relay-headless", Namespace: "relay-ns"},
+			&corev1.Service{},
+		),
+	)
 	svc := &corev1.Service{}
-	require.NoError(t, c.Get(ctx, types.NamespacedName{Name: "relay", Namespace: "relay-ns"}, svc))
-	require.NoError(t, c.Get(ctx, types.NamespacedName{Name: "relay", Namespace: "relay-ns"}, &corev1.ServiceAccount{}))
+	require.NoError(
+		t,
+		c.Get(
+			ctx,
+			types.NamespacedName{Name: "relay", Namespace: "relay-ns"},
+			svc,
+		),
+	)
+	require.NoError(
+		t,
+		c.Get(
+			ctx,
+			types.NamespacedName{Name: "relay", Namespace: "relay-ns"},
+			&corev1.ServiceAccount{},
+		),
+	)
 	wantIPFamilies := svc.Spec.IPFamilies
 	wantIPFamilyPolicy := svc.Spec.IPFamilyPolicy
 	reconcile(t, ctx, reconcilerFor(c), "relay", "relay-ns")
-	require.NoError(t, c.Get(ctx, types.NamespacedName{Name: "relay", Namespace: "relay-ns"}, svc))
+	require.NoError(
+		t,
+		c.Get(
+			ctx,
+			types.NamespacedName{Name: "relay", Namespace: "relay-ns"},
+			svc,
+		),
+	)
 	assert.Equal(t, wantIPFamilies, svc.Spec.IPFamilies)
 	assert.Equal(t, wantIPFamilyPolicy, svc.Spec.IPFamilyPolicy)
 
 	// A relay gets no block-producer PDB, but its metrics listener is
 	// restricted by a NetworkPolicy.
-	err := c.Get(ctx, types.NamespacedName{Name: "relay", Namespace: "relay-ns"}, &policyv1.PodDisruptionBudget{})
+	err := c.Get(
+		ctx,
+		types.NamespacedName{Name: "relay", Namespace: "relay-ns"},
+		&policyv1.PodDisruptionBudget{},
+	)
 	assert.True(t, apierrors.IsNotFound(err))
-	require.NoError(t, c.Get(ctx, types.NamespacedName{Name: "relay", Namespace: "relay-ns"}, &networkingv1.NetworkPolicy{}))
+	require.NoError(
+		t,
+		c.Get(
+			ctx,
+			types.NamespacedName{Name: "relay", Namespace: "relay-ns"},
+			&networkingv1.NetworkPolicy{},
+		),
+	)
 }
 
 func TestReconcileLegacyImagePreservesSecurityContext(t *testing.T) {
@@ -206,7 +265,10 @@ func TestReconcileLegacyImagePreservesSecurityContext(t *testing.T) {
 	// Seed the workload produced by the previously deployed operator. The CR is
 	// pinned to the legacy image, so reconciliation must preserve its /ipc
 	// ownership contract.
-	legacy := resources.BuildStatefulSet(dn, resources.RenderOptions{Replicas: 1})
+	legacy := resources.BuildStatefulSet(
+		dn,
+		resources.RenderOptions{Replicas: 1},
+	)
 	legacy.Spec.Template.Spec.SecurityContext = &corev1.PodSecurityContext{
 		RunAsNonRoot: new(true),
 		RunAsUser:    new(int64(100)),
@@ -250,8 +312,12 @@ func TestReconcileBlockProducer(t *testing.T) {
 				PoolID:            strings.Repeat("ab", 28),
 				SlotsPerKESPeriod: 129600,
 				MaxKESEvolutions:  62,
-				Keys:              dingov1alpha1.KeysSpec{SecretRef: "pool-keys"},
-				Rotation:          dingov1alpha1.RotationSpec{Mode: dingov1alpha1.RotationModeMonitorOnly},
+				Keys: dingov1alpha1.KeysSpec{
+					SecretRef: "pool-keys",
+				},
+				Rotation: dingov1alpha1.RotationSpec{
+					Mode: dingov1alpha1.RotationModeMonitorOnly,
+				},
 			},
 		},
 	}
@@ -261,7 +327,10 @@ func TestReconcileBlockProducer(t *testing.T) {
 	// Block producer gets a StatefulSet that stages the keys Secret into a
 	// private volume before Dingo starts.
 	sts := &appsv1.StatefulSet{}
-	require.NoError(t, c.Get(ctx, types.NamespacedName{Name: "bp", Namespace: "bp-ns"}, sts))
+	require.NoError(
+		t,
+		c.Get(ctx, types.NamespacedName{Name: "bp", Namespace: "bp-ns"}, sts),
+	)
 	require.NotNil(t, sts.Spec.Replicas)
 	assert.Equal(t, int32(1), *sts.Spec.Replicas)
 	var sourceVolume, keysVolume *corev1.Volume
@@ -288,8 +357,22 @@ func TestReconcileBlockProducer(t *testing.T) {
 	assert.True(t, preparesKeys)
 
 	// Block producer gets a PDB and a NetworkPolicy.
-	require.NoError(t, c.Get(ctx, types.NamespacedName{Name: "bp", Namespace: "bp-ns"}, &policyv1.PodDisruptionBudget{}))
-	require.NoError(t, c.Get(ctx, types.NamespacedName{Name: "bp", Namespace: "bp-ns"}, &networkingv1.NetworkPolicy{}))
+	require.NoError(
+		t,
+		c.Get(
+			ctx,
+			types.NamespacedName{Name: "bp", Namespace: "bp-ns"},
+			&policyv1.PodDisruptionBudget{},
+		),
+	)
+	require.NoError(
+		t,
+		c.Get(
+			ctx,
+			types.NamespacedName{Name: "bp", Namespace: "bp-ns"},
+			&networkingv1.NetworkPolicy{},
+		),
+	)
 }
 
 // blockProducerNode returns a MonitorOnly block producer bound to the given
@@ -342,7 +425,9 @@ func TestRefreshForgeStatusMarksRotationUnknownWhenMetricsFail(t *testing.T) {
 		Type: condRotationDue, Status: metav1.ConditionFalse, Reason: "KESHealthy",
 		Message: "old scrape", ObservedGeneration: dn.Generation,
 	})
-	r := &DingoNodeReconciler{ForgeStatus: fakeForgeStatusFetcher{err: errors.New("denied")}}
+	r := &DingoNodeReconciler{
+		ForgeStatus: fakeForgeStatusFetcher{err: errors.New("denied")},
+	}
 
 	r.refreshForgeStatus(context.Background(), dn)
 
@@ -1628,7 +1713,11 @@ func TestConfigRefChecksumRollout(t *testing.T) {
 		sts,
 	))
 	first := sts.Spec.Template.Annotations["dingo.blinklabs.io/config-checksum"]
-	assert.NotEmpty(t, first, "config-checksum should be set from the ConfigMap")
+	assert.NotEmpty(
+		t,
+		first,
+		"config-checksum should be set from the ConfigMap",
+	)
 
 	cm := &corev1.ConfigMap{}
 	require.NoError(t, c.Get(
@@ -1717,8 +1806,9 @@ func TestPeerSnapshotRefRendersAndRolls(t *testing.T) {
 		types.NamespacedName{Name: source.Name, Namespace: source.Namespace},
 		source,
 	))
-	source.BinaryData[topology.PeerSnapshotFileName] =
-		[]byte(`{"snapshot":["second"]}`)
+	source.BinaryData[topology.PeerSnapshotFileName] = []byte(
+		`{"snapshot":["second"]}`,
+	)
 	require.NoError(t, c.Update(ctx, source))
 	reconcile(t, ctx, reconcilerFor(c), dn.Name, dn.Namespace)
 
@@ -1754,10 +1844,17 @@ func TestReconcileInvalidSpecSetsDegraded(t *testing.T) {
 	reconcile(t, ctx, reconcilerFor(c), "bad", "bad-ns")
 
 	got := &dingov1alpha1.DingoNode{}
-	require.NoError(t, c.Get(ctx, types.NamespacedName{Name: "bad", Namespace: "bad-ns"}, got))
+	require.NoError(
+		t,
+		c.Get(ctx, types.NamespacedName{Name: "bad", Namespace: "bad-ns"}, got),
+	)
 	assert.Equal(t, "Degraded", got.Status.Phase)
 	// No StatefulSet should have been created for an invalid spec.
-	err := c.Get(ctx, types.NamespacedName{Name: "bad", Namespace: "bad-ns"}, &appsv1.StatefulSet{})
+	err := c.Get(
+		ctx,
+		types.NamespacedName{Name: "bad", Namespace: "bad-ns"},
+		&appsv1.StatefulSet{},
+	)
 	assert.True(t, apierrors.IsNotFound(err))
 }
 
@@ -1837,7 +1934,10 @@ func TestRefreshForgeStatusReportsPipelineWedge(t *testing.T) {
 
 			r.refreshForgeStatus(context.Background(), dn)
 
-			cond := meta.FindStatusCondition(dn.Status.Conditions, condPipelineHealthy)
+			cond := meta.FindStatusCondition(
+				dn.Status.Conditions,
+				condPipelineHealthy,
+			)
 			require.NotNil(t, cond)
 			assert.Equal(t, tt.wantStatus, cond.Status)
 			assert.Equal(t, tt.wantReason, cond.Reason)
@@ -1887,7 +1987,10 @@ func TestRefreshForgeStatusAggregatesRelayReplicas(t *testing.T) {
 		"http://relay-0.relay-headless.relay-ns.svc.cluster.local:12798/metrics",
 		"http://relay-1.relay-headless.relay-ns.svc.cluster.local:12798/metrics",
 	}, fetcher.urls)
-	assert.True(t, meta.IsStatusConditionFalse(dn.Status.Conditions, condPipelineHealthy))
+	assert.True(
+		t,
+		meta.IsStatusConditionFalse(dn.Status.Conditions, condPipelineHealthy),
+	)
 }
 
 func TestRefreshForgeStatusZeroRelayReplicasIsUnknown(t *testing.T) {
@@ -1909,7 +2012,9 @@ func TestRefreshForgeStatusZeroRelayReplicasIsUnknown(t *testing.T) {
 
 func TestRefreshForgeStatusMissingPipelineGaugesIsUnknown(t *testing.T) {
 	dn := relayNodeForStatus("relay", "relay-ns")
-	r := &DingoNodeReconciler{ForgeStatus: &statusFetcher{st: &forgestatus.Status{}}}
+	r := &DingoNodeReconciler{
+		ForgeStatus: &statusFetcher{st: &forgestatus.Status{}},
+	}
 
 	r.refreshForgeStatus(context.Background(), dn)
 
@@ -1925,7 +2030,9 @@ func TestRefreshForgeStatusMissingPipelineGaugesIsUnknown(t *testing.T) {
 func TestRefreshForgeStatusUnreadableMetricsAreNotHealthy(t *testing.T) {
 	dn := blockProducerNode("bp", "bp-ns", "keys", "pool")
 	r := &DingoNodeReconciler{
-		ForgeStatus: fakeForgeStatusFetcher{err: errors.New("connection refused")},
+		ForgeStatus: fakeForgeStatusFetcher{
+			err: errors.New("connection refused"),
+		},
 	}
 
 	r.refreshForgeStatus(context.Background(), dn)
@@ -1935,7 +2042,9 @@ func TestRefreshForgeStatusUnreadableMetricsAreNotHealthy(t *testing.T) {
 	assert.Equal(t, metav1.ConditionUnknown, cond.Status)
 }
 
-func TestRefreshForgeStatusScrapeFailurePreservesUnhealthyCondition(t *testing.T) {
+func TestRefreshForgeStatusScrapeFailurePreservesUnhealthyCondition(
+	t *testing.T,
+) {
 	dn := blockProducerNode("bp", "bp-ns", "keys", "pool")
 	dn.Status.Conditions = append(dn.Status.Conditions, metav1.Condition{
 		Type: condPipelineHealthy, Status: metav1.ConditionFalse,
@@ -1946,7 +2055,9 @@ func TestRefreshForgeStatusScrapeFailurePreservesUnhealthyCondition(t *testing.T
 		Reason: "LedgerPipelineHalted", Message: "terminal pipeline failure",
 	})
 	r := &DingoNodeReconciler{
-		ForgeStatus: fakeForgeStatusFetcher{err: errors.New("connection refused")},
+		ForgeStatus: fakeForgeStatusFetcher{
+			err: errors.New("connection refused"),
+		},
 	}
 
 	r.refreshForgeStatus(context.Background(), dn)
@@ -1955,7 +2066,10 @@ func TestRefreshForgeStatusScrapeFailurePreservesUnhealthyCondition(t *testing.T
 	require.NotNil(t, cond)
 	assert.Equal(t, metav1.ConditionFalse, cond.Status)
 	assert.Equal(t, "LedgerPipelineHalted", cond.Reason)
-	assert.True(t, meta.IsStatusConditionTrue(dn.Status.Conditions, condDegraded))
+	assert.True(
+		t,
+		meta.IsStatusConditionTrue(dn.Status.Conditions, condDegraded),
+	)
 }
 
 func TestCRDRejectsInvalidTracingAndLogging(t *testing.T) {
@@ -2037,7 +2151,10 @@ func TestCRDRejectsInvalidTracingAndLogging(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dn := &dingov1alpha1.DingoNode{
-				ObjectMeta: metav1.ObjectMeta{Name: "bad", Namespace: "tracing-ns"},
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "bad",
+					Namespace: "tracing-ns",
+				},
 				Spec: dingov1alpha1.DingoNodeSpec{
 					Role:    dingov1alpha1.RoleRelay,
 					Network: "preview",
@@ -2083,7 +2200,10 @@ func TestReconcileKeepsLegacyDataVolumeName(t *testing.T) {
 	require.NoError(t, clientgoscheme.AddToScheme(scheme))
 	require.NoError(t, dingov1alpha1.AddToScheme(scheme))
 	dn := &dingov1alpha1.DingoNode{
-		TypeMeta:   metav1.TypeMeta{APIVersion: dingov1alpha1.GroupVersion.String(), Kind: "DingoNode"},
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: dingov1alpha1.GroupVersion.String(),
+			Kind:       "DingoNode",
+		},
 		ObjectMeta: metav1.ObjectMeta{Name: "old", Namespace: "old-ns"},
 		Spec: dingov1alpha1.DingoNodeSpec{
 			Role:    dingov1alpha1.RoleRelay,
@@ -2099,8 +2219,14 @@ func TestReconcileKeepsLegacyDataVolumeName(t *testing.T) {
 		resources.RenderOptions{Replicas: 1, DataVolumeName: "data"},
 	)
 	existing.CreationTimestamp = metav1.Now()
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existing).Build()
-	require.NoError(t, reconcilerFor(c).reconcileResources(context.Background(), dn))
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(existing).
+		Build()
+	require.NoError(
+		t,
+		reconcilerFor(c).reconcileResources(context.Background(), dn),
+	)
 
 	got := &appsv1.StatefulSet{}
 	require.NoError(t, c.Get(context.Background(),
@@ -2108,7 +2234,12 @@ func TestReconcileKeepsLegacyDataVolumeName(t *testing.T) {
 	require.Len(t, got.Spec.VolumeClaimTemplates, 1)
 	assert.Equal(t, "data", got.Spec.VolumeClaimTemplates[0].Name)
 	pod := got.Spec.Template.Spec
-	require.Greater(t, len(pod.InitContainers), 0, "mithril init container expected")
+	require.Greater(
+		t,
+		len(pod.InitContainers),
+		0,
+		"mithril init container expected",
+	)
 	assertDataMounts(t, pod, "data")
 	for _, c := range append(append([]corev1.Container{}, pod.InitContainers...), pod.Containers...) {
 		assert.NotContains(t, volumeMountNames(c.VolumeMounts), "dingo-data")
@@ -2148,7 +2279,10 @@ func volumeMountNames(mounts []corev1.VolumeMount) []string {
 
 func dataNameNode() *dingov1alpha1.DingoNode {
 	return &dingov1alpha1.DingoNode{
-		TypeMeta:   metav1.TypeMeta{APIVersion: dingov1alpha1.GroupVersion.String(), Kind: "DingoNode"},
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: dingov1alpha1.GroupVersion.String(),
+			Kind:       "DingoNode",
+		},
 		ObjectMeta: metav1.ObjectMeta{Name: "old", Namespace: "old-ns"},
 		Spec: dingov1alpha1.DingoNodeSpec{
 			Role:    dingov1alpha1.RoleRelay,
@@ -2204,7 +2338,10 @@ func TestReconcileReusesRetainedDataClaims(t *testing.T) {
 			}
 			c := b.Build()
 			dn := dataNameNode()
-			require.NoError(t, reconcilerFor(c).reconcileResources(context.Background(), dn))
+			require.NoError(
+				t,
+				reconcilerFor(c).reconcileResources(context.Background(), dn),
+			)
 			assertDataVolume(t, c, tc.want)
 		})
 	}
@@ -2279,7 +2416,9 @@ func TestReconcileRefusesConflictingRetainedDataClaims(t *testing.T) {
 				b = b.WithObjects(pvc)
 			}
 			c := b.Build()
-			err := reconcilerFor(c).reconcileResources(context.Background(), dataNameNode())
+			err := reconcilerFor(
+				c,
+			).reconcileResources(context.Background(), dataNameNode())
 			if tc.refused == "" {
 				require.NoError(t, err)
 				assertDataVolume(t, c, tc.want)
@@ -2311,17 +2450,24 @@ func TestUpsertStatefulSetUsesFetchedClaimTemplate(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existing).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey,
-				obj client.Object, opts ...client.GetOption) error {
+				obj client.Object, opts ...client.GetOption,
+			) error {
 				if _, ok := obj.(*appsv1.StatefulSet); ok {
 					stsGets++
 					if stsGets == 1 {
-						return apierrors.NewNotFound(appsv1.Resource("statefulsets"), key.Name)
+						return apierrors.NewNotFound(
+							appsv1.Resource("statefulsets"),
+							key.Name,
+						)
 					}
 				}
 				return cl.Get(ctx, key, obj, opts...)
 			},
 		}).Build()
-	require.NoError(t, reconcilerFor(c).reconcileResources(context.Background(), dn))
+	require.NoError(
+		t,
+		reconcilerFor(c).reconcileResources(context.Background(), dn),
+	)
 	assertDataVolume(t, c, "data")
 }
 
