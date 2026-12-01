@@ -301,7 +301,8 @@ func TestRestagesOtherPoolOfList(t *testing.T) {
 			secretOf(pools[1], pools[1].secret), false,
 		},
 		{
-			"a new opcert of the same pool", secretOf(pools[0], pools[0].secret),
+			"a new opcert of the same pool",
+			secretOf(pools[0], pools[0].secret),
 			secretOf(pools[1], pools[1].secret), false,
 		},
 		{
@@ -328,7 +329,8 @@ func TestRestagesOtherPoolOfList(t *testing.T) {
 	t.Run("a record that does not match the Secrets", func(t *testing.T) {
 		t.Parallel()
 		unrecorded := sts.DeepCopy()
-		unrecorded.Spec.Template.Annotations[resources.KeysPoolAnnotation] = pools[0].id
+		annotations := unrecorded.Spec.Template.Annotations
+		annotations[resources.KeysPoolAnnotation] = pools[0].id
 		c := conflictClient(t, dn.DeepCopy(), unrecorded,
 			secretOf(pools[0], pools[0].secret),
 			secretOf(pools[1], pools[1].secret))

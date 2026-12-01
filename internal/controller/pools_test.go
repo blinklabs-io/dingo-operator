@@ -166,14 +166,16 @@ func TestValidateSpecPoolList(t *testing.T) {
 		{
 			name: "duplicate agent profile",
 			mutate: func(dn *dingov1alpha1.DingoNode) {
-				dn.Spec.BlockProducer.Pools[1].AgentProfile = dn.Spec.BlockProducer.Pools[0].AgentProfile
+				pools := dn.Spec.BlockProducer.Pools
+				pools[1].AgentProfile = pools[0].AgentProfile
 			},
 			wantErr: "need distinct profiles",
 		},
 		{
 			name: "auto rotation without its control certificate",
 			mutate: func(dn *dingov1alpha1.DingoNode) {
-				dn.Spec.BlockProducer.Rotation.Mode = dingov1alpha1.RotationModeAuto
+				rotation := &dn.Spec.BlockProducer.Rotation
+				rotation.Mode = dingov1alpha1.RotationModeAuto
 			},
 			wantErr: "requires controlClientCertSecretRef",
 		},
