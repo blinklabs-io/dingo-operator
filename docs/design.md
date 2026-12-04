@@ -356,9 +356,14 @@ contract is:
     `onChainCounterMaxAge` of it, and replaces it once the stored value is
     older, so a value no read can confirm again does not hold rotation off.
   - Ahead of the chain. `OpCertCounterConsistent` is False, with reason
-    `AheadOfChain`, while a loaded opcert's counter (single pool or per pool)
-    is more than one above a fresh on-chain counter. It only reports; nothing
-    is reissued, and it is not part of `Degraded`.
+    `AheadOfChain`, while the highest counter any replica loaded in the
+    current scrape (single pool or per pool) is more than one above an
+    on-chain counter read within `onChainCounterMaxAge`. The condition is
+    removed when there is no such pair to compare: the reading is older, the
+    scrape failed, or no replica reports a loaded opcert. The on-chain counter
+    is read at the immutable tip and can lag the chain, so the message states
+    the difference and does not claim the blocks are rejected. It only
+    reports; nothing is reissued, and it is not part of `Degraded`.
   - Provenance is recorded, not assumed. A successful read also stores the
     pool it was read for in `status.opcert.onChainCounterPoolId`, and
     `onChainFloor` enforces a counter only for the pool it names. Editing
