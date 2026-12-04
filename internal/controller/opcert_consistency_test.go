@@ -116,3 +116,33 @@ func TestSetOpCertConsistencyPerPool(t *testing.T) {
 	require.NotNil(t, cond)
 	assert.Equal(t, metav1.ConditionTrue, cond.Status)
 }
+
+// With no replica there is no loaded opcert to judge, so a verdict about the
+// pods that are gone is removed rather than left standing.
+func TestOpCertConsistencyRemovedWithoutReplicas(t *testing.T) {
+	t.Parallel()
+	pool, err := parsePoolID(conflictPoolID)
+	require.NoError(t, err)
+	dn := agentProducer(1)
+	at := metav1.NewTime(time.Now())
+	dn.Status.OpCert = dingov1alpha1.OpCertStatus{
+		OnChainCounter: 5, OnChainCounterAt: &at,
+		OnChainCounterPoolID: pool.String(),
+	}
+	c := conflictClient(t, dn)
+	r := &DingoNodeReconciler{
+		Client: c, Scheme: c.Scheme(),
+		ForgeStatus: &statusFetcher{st: kesScrape(3, 2, 7)},
+	}
+	require.NoError(t, r.reconcileStatus(t.Context(), dn))
+	require.True(t, meta.IsStatusConditionFalse(
+		dn.Status.Conditions, condOpCertConsistent,
+	))
+
+	dn.Spec.Replicas = new(int32(0))
+	require.NoError(t, r.reconcileStatus(t.Context(), dn))
+
+	assert.Nil(t, meta.FindStatusCondition(
+		dn.Status.Conditions, condOpCertConsistent,
+	))
+}

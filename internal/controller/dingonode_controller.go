@@ -1289,6 +1289,10 @@ func (r *DingoNodeReconciler) refreshForgeStatus(
 			for i := range dn.Status.Pools {
 				dn.Status.Pools[i].KES = dingov1alpha1.KESStatus{}
 			}
+			// Nor is any opcert loaded to compare with the chain.
+			meta.RemoveStatusCondition(
+				&dn.Status.Conditions, condOpCertConsistent,
+			)
 		}
 		return false
 	}
