@@ -646,11 +646,16 @@ func (r *DingoNodeReconciler) mergePoolPods(
 	statuses []*forgestatus.Status,
 	before map[string]scrapedPodRead,
 	merged *forgestatus.Status,
+	loaded map[string]int64,
 ) (map[string]bool, bool) {
 	if len(statuses) == 1 {
 		if st := statuses[0]; st != nil {
 			*merged = *st
-			return r.runningPools(ctx, dn, podNames[0], before[podNames[0]])
+			running, known := r.runningPools(
+				ctx, dn, podNames[0], before[podNames[0]],
+			)
+			noteLoaded(loaded, poolMetricsByID(running, st))
+			return running, known
 		}
 	}
 	merged.Pools = map[string]*forgestatus.PoolMetrics{}
@@ -666,6 +671,7 @@ func (r *DingoNodeReconciler) mergePoolPods(
 		allKnown = allKnown && known
 		maps.Copy(running, podRunning)
 		byID := poolMetricsByID(podRunning, st)
+		noteLoaded(loaded, byID)
 		// A pod that stages a pool and reports nothing for it is the one
 		// furthest behind on it, not a pod to skip.
 		for id := range podRunning {

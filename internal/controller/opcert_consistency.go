@@ -20,6 +20,7 @@ import (
 	"time"
 
 	dingov1alpha1 "github.com/blinklabs-io/dingo-operator/api/v1alpha1"
+	"github.com/blinklabs-io/dingo-operator/internal/forgestatus"
 	"github.com/blinklabs-io/dingo-operator/internal/resources"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -37,42 +38,87 @@ func storedCounterFresh(stored *metav1.Time, readAt time.Time) bool {
 }
 
 // opCertAhead describes a loaded opcert whose counter is more than one above
-// the chain's: the ledger accepts a counter of at most the chain's plus one, so
-// the node's blocks are rejected.
+// the on-chain counter. That counter is read at the immutable tip, which can
+// lag the chain, so this reports the difference and claims no rejection.
 func opCertAhead(label string, loaded, chain int64) string {
 	return fmt.Sprintf(
 		"%sloaded opcert counter %d is more than one above the on-chain "+
-			"counter %d; blocks forged with it are rejected",
+			"counter %d read at the immutable tip",
 		label, loaded, chain,
 	)
 }
 
-// setOpCertConsistency reports a loaded opcert that is ahead of the chain as
-// OpCertCounterConsistent=False. It only reports: nothing is reissued. A
-// loaded counter or an on-chain reading that is missing or older than
-// onChainCounterMaxAge says nothing, and removes the condition.
-func setOpCertConsistency(dn *dingov1alpha1.DingoNode, now time.Time) {
+// loadedCounters holds the highest opcert counter any replica reported loaded
+// in the current scrape: node for a single-pool node, pools by pool ID for a
+// pool list. A replica that reports no counter adds nothing.
+type loadedCounters struct {
+	node  *int64
+	pools map[string]int64
+}
+
+// noteLoaded raises pools[id] to each pool counter in byID that a replica
+// reports loaded.
+func noteLoaded(
+	pools map[string]int64,
+	byID map[string]*forgestatus.PoolMetrics,
+) {
+	for id, pm := range byID {
+		if pm == nil || !pm.HasOpCertCounter {
+			continue
+		}
+		if v, ok := pools[id]; !ok || pm.OpCertCounter > v {
+			pools[id] = pm.OpCertCounter
+		}
+	}
+}
+
+// highestLoaded is the highest opcert counter any of statuses reports loaded,
+// or nil when none does.
+func highestLoaded(statuses []*forgestatus.Status) *int64 {
+	var out *int64
+	for _, st := range statuses {
+		if st == nil || !st.HasOpCertCounter {
+			continue
+		}
+		if out == nil || st.OpCertCounter > *out {
+			out = new(st.OpCertCounter)
+		}
+	}
+	return out
+}
+
+// setOpCertConsistency reports, as OpCertCounterConsistent=False, a replica
+// whose loaded opcert counter is ahead of the chain. It only reports: nothing
+// is reissued. It compares the highest counter any replica loaded in this
+// scrape, so one replica ahead is not hidden behind another; a counter that no
+// replica reports, or an on-chain reading that is missing or older than
+// onChainCounterMaxAge, says nothing, and removes the condition.
+func setOpCertConsistency(
+	dn *dingov1alpha1.DingoNode,
+	now time.Time,
+	loaded loadedCounters,
+) {
 	var ahead []string
 	compared := 0
 	if resources.UsesPoolList(dn) {
 		for _, ps := range dn.Status.Pools {
-			if ps.LoadedCounter == nil || ps.OnChainCounterAt == nil ||
+			v, ok := loaded.pools[ps.PoolID]
+			if !ok || ps.OnChainCounterAt == nil ||
 				now.Sub(ps.OnChainCounterAt.Time) > onChainCounterMaxAge {
 				continue
 			}
 			compared++
-			if *ps.LoadedCounter > ps.OnChainCounter+1 {
+			if v > ps.OnChainCounter+1 {
 				ahead = append(ahead, opCertAhead(
-					"pool "+ps.PoolID+": ",
-					*ps.LoadedCounter, ps.OnChainCounter,
+					"pool "+ps.PoolID+": ", v, ps.OnChainCounter,
 				))
 			}
 		}
-	} else if loaded := dn.Status.OpCert.LoadedCounter; loaded != nil {
+	} else if loaded.node != nil {
 		if chain, ok := observedOnChainCounter(dn, now); ok {
 			compared++
-			if *loaded > chain+1 {
-				ahead = append(ahead, opCertAhead("", *loaded, chain))
+			if *loaded.node > chain+1 {
+				ahead = append(ahead, opCertAhead("", *loaded.node, chain))
 			}
 		}
 	}
@@ -92,8 +138,28 @@ func setOpCertConsistency(dn *dingov1alpha1.DingoNode, now time.Time) {
 			Type:               condOpCertConsistent,
 			Status:             metav1.ConditionTrue,
 			Reason:             "WithinChain",
-			Message:            "loaded opcert counters are not above the chain's by more than one",
+			Message:            "no loaded opcert counter is more than one above the on-chain counter",
 			ObservedGeneration: dn.Generation,
 		})
 	}
+}
+
+// observeOpCertConsistency evaluates OpCertCounterConsistent for a block
+// producer from this scrape's loaded counters, and removes it from any other
+// node.
+func (r *DingoNodeReconciler) observeOpCertConsistency(
+	dn *dingov1alpha1.DingoNode,
+	loaded loadedCounters,
+) {
+	if !resources.IsBlockProducer(dn) {
+		clearOpCertConsistency(dn)
+		return
+	}
+	setOpCertConsistency(dn, r.now(), loaded)
+}
+
+// clearOpCertConsistency removes OpCertCounterConsistent when a scrape leaves
+// no loaded counter to compare.
+func clearOpCertConsistency(dn *dingov1alpha1.DingoNode) {
+	meta.RemoveStatusCondition(&dn.Status.Conditions, condOpCertConsistent)
 }

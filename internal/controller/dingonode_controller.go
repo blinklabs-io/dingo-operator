@@ -1177,9 +1177,6 @@ func (r *DingoNodeReconciler) reconcileStatus(
 	// Scraped for every node, not just block producers: a relay that stops
 	// following the chain serves stale answers to everything downstream.
 	if r.refreshForgeStatus(ctx, dn) {
-		if resources.IsBlockProducer(dn) {
-			setOpCertConsistency(dn, r.now())
-		}
 		r.autoRotate(ctx, dn)
 	}
 
@@ -1311,6 +1308,7 @@ func (r *DingoNodeReconciler) refreshForgeStatus(
 				"forge status fetcher is not configured",
 			)
 		}
+		clearOpCertConsistency(dn)
 		return false
 	}
 	logger := log.FromContext(ctx)
@@ -1383,6 +1381,8 @@ func (r *DingoNodeReconciler) refreshForgeStatus(
 				"forge status metrics could not be fetched",
 			)
 		}
+		// No loaded counter was read from every replica to compare.
+		clearOpCertConsistency(dn)
 		return false
 	}
 	aggregate := &forgestatus.Status{
@@ -1428,6 +1428,7 @@ func (r *DingoNodeReconciler) refreshForgeStatus(
 		)
 	}
 	if !isBP {
+		clearOpCertConsistency(dn)
 		return true
 	}
 	// KES status is tied to the replicas' keys rather than the aggregate
@@ -1435,14 +1436,19 @@ func (r *DingoNodeReconciler) refreshForgeStatus(
 	// so it reports the one furthest behind.
 	if usesPoolList {
 		st := new(forgestatus.Status)
+		loaded := map[string]int64{}
 		running, known := r.mergePoolPods(
-			ctx, dn, podNames, statuses, before, st,
+			ctx, dn, podNames, statuses, before, st, loaded,
 		)
 		r.observePools(dn, st, running, known)
+		r.observeOpCertConsistency(dn, loadedCounters{pools: loaded})
 		return true
 	}
 	st := furthestBehind(statuses)
 	r.observeLoadedOpCert(dn, st)
+	r.observeOpCertConsistency(
+		dn, loadedCounters{node: highestLoaded(statuses)},
+	)
 	if !st.HasKESData {
 		setRotationDueUnknown(
 			dn,

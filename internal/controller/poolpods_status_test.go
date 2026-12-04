@@ -48,7 +48,7 @@ func TestMergePoolPodsPodWithoutPoolMetricsIsUnobserved(t *testing.T) {
 	running, known := reconcilerFor(c).mergePoolPods(
 		t.Context(), dn, []string{"bp-0", "bp-1"},
 		[]*forgestatus.Status{healthy, silent},
-		map[string]scrapedPodRead{}, &merged,
+		map[string]scrapedPodRead{}, &merged, map[string]int64{},
 	)
 
 	require.True(t, known)
