@@ -23,9 +23,9 @@
 //
 // The value is the highest opcert issue number the chain has accepted for the
 // pool, read at the node's immutable tip so a rolled-back block cannot lower
-// it after it has been acted on. A block presenting a lower number is rejected by every node on the
-// network, which is why the operator refuses to roll a block producer onto such
-// a certificate.
+// it after it has been acted on. A block presenting a lower number is rejected
+// by every node on the network, which is why the operator refuses to roll a
+// block producer onto such a certificate.
 package onchain
 
 import (

@@ -325,8 +325,13 @@ contract is:
 - The on-chain counter floor. `internal/onchain` dials the node's
   node-to-client TCP listener, per pod through the headless Service (the
   client Service has no endpoint for an unready pod), and runs
-  `GetOpCertCounters()`, publishing the pool's counter as `status.opcert.onChainCounter` (with
-  `status.opcert.onChainCounterAt`). Validation then refuses a delivered opcert
+  `GetOpCertCounters()` at the immutable tip, publishing the pool's counter as
+  `status.opcert.onChainCounter` (with `status.opcert.onChainCounterAt`). A
+  read at the volatile tip drops back when the block that raised the counter
+  is rolled back, and a rotation issued from it can leave the installed opcert
+  two above the chain; the immutable tip lags by up to k blocks, which only
+  makes a rotation reissue a counter the chain still accepts. Validation then
+  refuses a delivered opcert
   whose counter is below that value: the chain has already accepted a higher
   certificate, so nothing forged with this one can be adopted. A counter above
   `onchain.MaxPlausibleCounter` is discarded rather than enforced — used as a
@@ -346,7 +351,14 @@ contract is:
     network or a rollback breaks the link between the stored number and the node,
     and neither updates it. (A `poolId` edit is handled exactly rather than by
     the age bound — see below.) A failed read never *clears* the value, for the
-    same reason `status.kes.currentPeriod` is not cleared.
+    same reason `status.kes.currentPeriod` is not cleared. A lower reading of
+    the same pool is discarded while the stored value is within
+    `onChainCounterMaxAge` of it, and replaces it once the stored value is
+    older, so a value no read can confirm again does not hold rotation off.
+  - Ahead of the chain. `OpCertCounterConsistent` is False, with reason
+    `AheadOfChain`, while a loaded opcert's counter (single pool or per pool)
+    is more than one above a fresh on-chain counter. It only reports; nothing
+    is reissued, and it is not part of `Degraded`.
   - Provenance is recorded, not assumed. A successful read also stores the
     pool it was read for in `status.opcert.onChainCounterPoolId`, and
     `onChainFloor` enforces a counter only for the pool it names. Editing
