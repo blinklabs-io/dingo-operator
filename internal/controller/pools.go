@@ -966,7 +966,8 @@ func (r *DingoNodeReconciler) applyPoolCounterAttempt(
 	}
 	for id, v := range attempt.counters {
 		ps := poolStatus(dn, id)
-		if ps.OnChainCounterAt != nil && v < ps.OnChainCounter {
+		if v < ps.OnChainCounter &&
+			storedCounterFresh(ps.OnChainCounterAt, attempt.observedAt) {
 			continue
 		}
 		ps.OnChainCounter = v
