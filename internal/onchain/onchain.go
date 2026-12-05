@@ -22,9 +22,10 @@
 // never needs access to /ipc.
 //
 // The value is the highest opcert issue number the chain has accepted for the
-// pool. A block presenting a lower number is rejected by every node on the
-// network, which is why the operator refuses to roll a block producer onto such
-// a certificate.
+// pool, read at the node's immutable tip so a rolled-back block cannot lower
+// it after it has been acted on. A block presenting a lower number is rejected
+// by every node on the network, which is why the operator refuses to roll a
+// block producer onto such a certificate.
 package onchain
 
 import (
@@ -285,6 +286,13 @@ func (f *NtCFetcher) query(
 		return nil, errors.New(
 			"node did not offer the local-state-query mini-protocol",
 		)
+	}
+	// Acquired explicitly: a query on an unacquired client acquires the
+	// volatile tip, where a counter drops back when the block that raised it is
+	// rolled back. The immutable tip can lag by up to k blocks, which only makes
+	// the operator reissue a counter the chain still accepts.
+	if err := lsq.Client.AcquireImmutableTip(); err != nil {
+		return nil, fmt.Errorf("acquire immutable tip: %w", err)
 	}
 	counters, err := lsq.Client.GetOpCertCounters()
 	if err != nil {

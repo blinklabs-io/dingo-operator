@@ -243,12 +243,12 @@ func TestOnChainCounterTakesHighestAcrossPods(t *testing.T) {
 	})
 }
 
-// On-chain counters only increase, so a lower reading of the same pool is a
-// stale one and leaves the stored counter and its timestamp alone.
+// A lower reading of the same pool is a stale one while the stored counter is
+// fresh, and leaves the stored counter and its timestamp alone.
 func TestOnChainCounterLowerReadingKeepsStored(t *testing.T) {
 	t.Parallel()
 	pools := newTestPools(t, "a", "b")
-	was := metav1.NewTime(time.Unix(1_700_000_000, 0))
+	was := metav1.NewTime(time.Now().Add(-time.Minute))
 
 	t.Run("poolId", func(t *testing.T) {
 		t.Parallel()
@@ -295,4 +295,76 @@ func TestOnChainCounterLowerReadingKeepsStored(t *testing.T) {
 		assert.Equal(t, int64(12), higher.OnChainCounter)
 		assert.False(t, higher.OnChainCounterAt.Equal(&was))
 	})
+}
+
+// A stored counter older than onChainCounterMaxAge no longer vouches for the
+// chain: a rollback can have lowered it, so a lower reading replaces it. At
+// exactly the maximum age the stored counter is still fresh.
+func TestOnChainCounterLowerReadingReplacesStale(t *testing.T) {
+	t.Parallel()
+	pools := newTestPools(t, "a", "b")
+
+	for _, tc := range []struct {
+		name     string
+		age      time.Duration
+		replaced bool
+	}{
+		{"at max age", onChainCounterMaxAge, false},
+		{"past max age", onChainCounterMaxAge + time.Second, true},
+	} {
+		t.Run("poolId "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			dn := forgerNode("bp", "ns", pools[0].id, pools[0].secret, 0)
+			agentSigned(dn, 1)
+			parsed, err := parsePoolID(pools[0].id)
+			require.NoError(t, err)
+			now := time.Now()
+			was := metav1.NewTime(now.Add(-tc.age))
+			oc := &dn.Status.OpCert
+			oc.OnChainCounter = 9
+			oc.OnChainCounterAt = &was
+			oc.OnChainCounterPoolID = parsed.String()
+			r := &DingoNodeReconciler{}
+			r.applyOnChainAttempt(dn, onChainAttempt{
+				ok: true, counter: 4, observedAt: now,
+				poolID: parsed.String(), reason: "Observed",
+			}, parsed.String())
+			if tc.replaced {
+				assert.Equal(t, int64(4), oc.OnChainCounter)
+				assert.True(t, oc.OnChainCounterAt.Time.Equal(now))
+				return
+			}
+			assert.Equal(t, int64(9), oc.OnChainCounter)
+			assert.True(t, oc.OnChainCounterAt.Equal(&was))
+		})
+		t.Run("pool list "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			dn := poolListNode("bp", "ns", 0, pools...)
+			agentSigned(dn, 1)
+			syncPoolStatuses(dn)
+			now := time.Now()
+			was := metav1.NewTime(now.Add(-tc.age))
+			for _, p := range pools {
+				ps := poolStatus(dn, p.id)
+				ps.OnChainCounter = 9
+				ps.OnChainCounterAt = &was
+			}
+			r := &DingoNodeReconciler{}
+			r.applyPoolCounterAttempt(dn, onChainAttempt{
+				list: true, observedAt: now, reason: "Observed",
+				counters: map[string]int64{pools[0].id: 4, pools[1].id: 12},
+			})
+			lower := poolStatus(dn, pools[0].id)
+			higher := poolStatus(dn, pools[1].id)
+			if tc.replaced {
+				assert.Equal(t, int64(4), lower.OnChainCounter)
+				assert.True(t, lower.OnChainCounterAt.Time.Equal(now))
+			} else {
+				assert.Equal(t, int64(9), lower.OnChainCounter)
+				assert.True(t, lower.OnChainCounterAt.Equal(&was))
+			}
+			assert.Equal(t, int64(12), higher.OnChainCounter)
+			assert.True(t, higher.OnChainCounterAt.Time.Equal(now))
+		})
+	}
 }

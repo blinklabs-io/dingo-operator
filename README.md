@@ -294,6 +294,14 @@ operators.
   The operator dials the pods through the headless Service, in ordinal order,
   so a pod that is not ready yet (a producer waiting for its first KES key) is
   still read.
+  The counter is read at the node's immutable tip, so a block that is later
+  rolled back cannot lower a reading that was acted on, and a lower reading
+  replaces a stored one older than 15 minutes. The `OpCertCounterConsistent`
+  condition is False, with reason `AheadOfChain`, while the highest opcert
+  counter any replica has loaded is more than one above an on-chain counter
+  read within the last 15 minutes. It only reports, and it is removed while no
+  such pair can be compared: an older reading, a failed scrape, or no loaded
+  opcert.
   Reaching the port also needs the label
   `dingo.blinklabs.io/node-to-client=allowed` on the client pod — see the
   NetworkPolicy note below.

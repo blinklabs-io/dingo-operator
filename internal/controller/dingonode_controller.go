@@ -65,6 +65,9 @@ const (
 	condRotationDue    = "RotationDue"
 	condKeysValid      = "KeysValid"
 	condOnChainCounter = "OnChainCounterAvailable"
+	// condOpCertConsistent is False while a loaded opcert's counter is more than
+	// one above the chain's.
+	condOpCertConsistent = "OpCertCounterConsistent"
 	// condPipelineHealthy reports whether the node is still following the
 	// chain. A wedged ledger pipeline keeps the process live and the probes
 	// green, so neither pod state nor Ready can express it.
@@ -1283,6 +1286,10 @@ func (r *DingoNodeReconciler) refreshForgeStatus(
 			for i := range dn.Status.Pools {
 				dn.Status.Pools[i].KES = dingov1alpha1.KESStatus{}
 			}
+			// Nor is any opcert loaded to compare with the chain.
+			meta.RemoveStatusCondition(
+				&dn.Status.Conditions, condOpCertConsistent,
+			)
 		}
 		return false
 	}
@@ -1301,6 +1308,7 @@ func (r *DingoNodeReconciler) refreshForgeStatus(
 				"forge status fetcher is not configured",
 			)
 		}
+		clearOpCertConsistency(dn)
 		return false
 	}
 	logger := log.FromContext(ctx)
@@ -1373,6 +1381,8 @@ func (r *DingoNodeReconciler) refreshForgeStatus(
 				"forge status metrics could not be fetched",
 			)
 		}
+		// No loaded counter was read from every replica to compare.
+		clearOpCertConsistency(dn)
 		return false
 	}
 	aggregate := &forgestatus.Status{
@@ -1418,6 +1428,7 @@ func (r *DingoNodeReconciler) refreshForgeStatus(
 		)
 	}
 	if !isBP {
+		clearOpCertConsistency(dn)
 		return true
 	}
 	// KES status is tied to the replicas' keys rather than the aggregate
@@ -1425,14 +1436,19 @@ func (r *DingoNodeReconciler) refreshForgeStatus(
 	// so it reports the one furthest behind.
 	if usesPoolList {
 		st := new(forgestatus.Status)
+		loaded := map[string]int64{}
 		running, known := r.mergePoolPods(
-			ctx, dn, podNames, statuses, before, st,
+			ctx, dn, podNames, statuses, before, st, loaded,
 		)
 		r.observePools(dn, st, running, known)
+		r.observeOpCertConsistency(dn, loadedCounters{pools: loaded})
 		return true
 	}
 	st := furthestBehind(statuses)
 	r.observeLoadedOpCert(dn, st)
+	r.observeOpCertConsistency(
+		dn, loadedCounters{node: highestLoaded(statuses)},
+	)
 	if !st.HasKESData {
 		setRotationDueUnknown(
 			dn,
@@ -2004,12 +2020,15 @@ func (r *DingoNodeReconciler) applyOnChainAttempt(
 	}
 	if attempt.ok {
 		oc := &dn.Status.OpCert
-		// Counters only increase, so a lower reading of the same pool is a stale
-		// one. The stored value stays, with its own timestamp: refreshing it would
-		// claim to have observed that value now.
+		// A lower reading of the same pool is a stale one while the stored value
+		// is fresh. The stored value stays, with its own timestamp: refreshing it
+		// would claim to have observed that value now. Once it is older than
+		// onChainCounterMaxAge the reading replaces it, because a rollback can
+		// have lowered the chain's counter and nothing else would correct it.
 		keep := oc.OnChainCounterAt != nil &&
 			oc.OnChainCounterPoolID == attempt.poolID &&
-			attempt.counter < oc.OnChainCounter
+			attempt.counter < oc.OnChainCounter &&
+			storedCounterFresh(oc.OnChainCounterAt, attempt.observedAt)
 		if !keep {
 			oc.OnChainCounter = attempt.counter
 			at := metav1.NewTime(attempt.observedAt)
