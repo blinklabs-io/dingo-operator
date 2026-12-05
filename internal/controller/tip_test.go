@@ -19,14 +19,13 @@ import (
 	"testing"
 	"time"
 
+	dingov1alpha1 "github.com/blinklabs-io/dingo-operator/api/v1alpha1"
+	"github.com/blinklabs-io/dingo-operator/internal/forgestatus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
-
-	dingov1alpha1 "github.com/blinklabs-io/dingo-operator/api/v1alpha1"
-	"github.com/blinklabs-io/dingo-operator/internal/forgestatus"
 )
 
 const tipThreshold = 10 * time.Minute
@@ -79,7 +78,10 @@ func TestTipNotAdvancingBeyondThreshold(t *testing.T) {
 	assert.Equal(t, "TipNotAdvancing", cond.Reason)
 	assert.Contains(t, cond.Message, "1000")
 	assert.Contains(t, cond.Message, "2026-10-30T12:00:00Z")
-	assert.True(t, meta.IsStatusConditionTrue(dn.Status.Conditions, condDegraded))
+	assert.True(
+		t,
+		meta.IsStatusConditionTrue(dn.Status.Conditions, condDegraded),
+	)
 	assert.Equal(t, int64(1000), dn.Status.Tip.Slot)
 
 	require.Len(t, rec.Events, 1)
@@ -147,7 +149,9 @@ func TestTipStallDoesNotOutrankHaltedOrStuck(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			clock := &tipClock{now: time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)}
+			clock := &tipClock{
+				now: time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC),
+			}
 			dn := relayNodeForStatus("relay", "ns")
 			st := tipStatus(1000)
 			tc.mut(st)
@@ -299,7 +303,9 @@ func TestTipStatusStableWhenSlotUnchanged(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			clock := &tipClock{now: time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)}
+			clock := &tipClock{
+				now: time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC),
+			}
 			dn := relayNodeForStatus("relay", "ns")
 			r, _ := newTipReconciler(tipStatus(1000), clock)
 			r.refreshForgeStatus(context.Background(), dn)
@@ -333,7 +339,9 @@ func TestTipUnobservedPassRestartsTheClock(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			clock := &tipClock{now: time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)}
+			clock := &tipClock{
+				now: time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC),
+			}
 			dn := relayNodeForStatus("relay", "ns")
 			r, _ := newTipReconciler(tipStatus(1000), clock)
 			r.refreshForgeStatus(context.Background(), dn)
@@ -390,7 +398,9 @@ func TestTipStallBecomesUnknownWhenUnobserved(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			clock := &tipClock{now: time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)}
+			clock := &tipClock{
+				now: time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC),
+			}
 			dn := relayNodeForStatus("relay", "ns")
 			r, _ := newTipReconciler(tipStatus(1000), clock)
 			r.refreshForgeStatus(context.Background(), dn)

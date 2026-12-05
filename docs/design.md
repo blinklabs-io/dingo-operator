@@ -114,6 +114,28 @@ name so the topology is never emptied. Unknown refs stay on the headless name.
   kept through an unreadable scrape: the condition turns `Unknown`. On a
   network whose blocks can be more than the threshold apart, raise the
   threshold or disable the check.
+- A block producer whose Dingo refuses to forge on a diverged chain is not
+  visible to the tip or the gauges: the node keeps applying blocks, on the
+  wrong chain. Dingo counts each such refusal in
+  `dingo_forge_stale_tip_skip_total{reason=...}`, only at the node's own leader
+  slots. The reasons `primary_tip_hash_diverged` and
+  `applied_tip_not_primary_ancestor` mean divergence. `peer_height_gap` (an
+  upstream at least K blocks ahead of the applied tip) is lag on the same chain
+  or a fork and is not proof of divergence; it is read but reported apart. The
+  others (unapplied gap, stale applied tip, shared KES signer without upstream,
+  ...) are not read. When a divergence reason rises against an in-memory
+  per-node baseline the condition turns False with reason `ChainDiverged` and
+  `Degraded` is set; when only `peer_height_gap` rises it turns False with
+  reason `PeerHeightGap`, with the same baseline and hold. The
+  first observation after an operator start, and a counter that decreased (the
+  pod restarted), only set the baseline; nothing is added to status or the CRD.
+  Because a flat counter does not show recovery (no leader slot may be due), the
+  report holds for six hours after the last increase and then clears. The
+  ranking is Halted, Stuck, `ChainDiverged`, `PeerHeightGap`, then
+  `TipNotAdvancing`. A scrape
+  without the series (an older Dingo image) changes nothing. Relays have no
+  forger and never report it. The message names the reasons and carries no
+  counts or times, so status does not change while the counters do not.
 - The metrics listener must be bound explicitly. Dingo defaults
   `metricsBindAddr` to loopback as of v0.81.0, so the operator sets
   `DINGO_METRICS_BIND_ADDR=0.0.0.0` on every node. Without it the PodMonitor and
@@ -301,9 +323,15 @@ contract is:
   until the Secret returns. With no StatefulSet yet, it is still created as
   before, without a keys checksum.
 - The on-chain counter floor. `internal/onchain` dials the node's
-  node-to-client TCP listener and runs `GetOpCertCounters()`, publishing the
-  pool's counter as `status.opcert.onChainCounter` (with
-  `status.opcert.onChainCounterAt`). Validation then refuses a delivered opcert
+  node-to-client TCP listener, per pod through the headless Service (the
+  client Service has no endpoint for an unready pod), and runs
+  `GetOpCertCounters()` at the immutable tip, publishing the pool's counter as
+  `status.opcert.onChainCounter` (with `status.opcert.onChainCounterAt`). A
+  read at the volatile tip drops back when the block that raised the counter
+  is rolled back, and a rotation issued from it can leave the installed opcert
+  two above the chain; the immutable tip lags by up to k blocks, which only
+  makes a rotation reissue a counter the chain still accepts. Validation then
+  refuses a delivered opcert
   whose counter is below that value: the chain has already accepted a higher
   certificate, so nothing forged with this one can be adopted. A counter above
   `onchain.MaxPlausibleCounter` is discarded rather than enforced — used as a
@@ -323,7 +351,19 @@ contract is:
     network or a rollback breaks the link between the stored number and the node,
     and neither updates it. (A `poolId` edit is handled exactly rather than by
     the age bound — see below.) A failed read never *clears* the value, for the
-    same reason `status.kes.currentPeriod` is not cleared.
+    same reason `status.kes.currentPeriod` is not cleared. A lower reading of
+    the same pool is discarded while the stored value is within
+    `onChainCounterMaxAge` of it, and replaces it once the stored value is
+    older, so a value no read can confirm again does not hold rotation off.
+  - Ahead of the chain. `OpCertCounterConsistent` is False, with reason
+    `AheadOfChain`, while the highest counter any replica loaded in the
+    current scrape (single pool or per pool) is more than one above an
+    on-chain counter read within `onChainCounterMaxAge`. The condition is
+    removed when there is no such pair to compare: the reading is older, the
+    scrape failed, or no replica reports a loaded opcert. The on-chain counter
+    is read at the immutable tip and can lag the chain, so the message states
+    the difference and does not claim the blocks are rejected. It only
+    reports; nothing is reissued, and it is not part of `Degraded`.
   - Provenance is recorded, not assumed. A successful read also stores the
     pool it was read for in `status.opcert.onChainCounterPoolId`, and
     `onChainFloor` enforces a counter only for the pool it names. Editing
@@ -564,6 +604,16 @@ the opcert is loaded into the running node instead of rolling the pod
   the Secret volume, which the pod's `fsGroup` makes group-readable. The
   kubelet refreshes the Secret volume in place, but nothing refreshes `/keys`.
   `sync-block-producer-keys` runs beside Dingo and does.
+- Agent-signed nodes. A node that signs through `signingAgent`, with one pool
+  or `blockProducer.pools`, renders no `sync-block-producer-keys` container,
+  approval volume or approval ConfigMap (`stagesKeys`), and the operator
+  deletes an approval ConfigMap an earlier render left. Dingo takes a new
+  opcert from the agent when it admits the remote client, which the readiness
+  probe and the metrics scrape do at least every 30 seconds, and the agent
+  holds only an opcert installed through its control role. The key checksum
+  annotations and Dingo's watch interval stay, so a new opcert in the keys
+  Secret still does not roll the pod. After a restart the init container
+  stages the Secret's opcert.
 - The operator's validation still gates every bundle. The container stages the
   Secret's `kes.skey` and certificate only when SHA-256 of the two equals the
   digest in the `<name>-keys-approval` ConfigMap, which the operator writes
@@ -579,8 +629,8 @@ the opcert is loaded into the running node instead of rolling the pod
   counter that differs from the bundle's: confirmation is by counter, so a
   bundle reusing the loaded counter, or one approved while the counter is
   unobserved, cannot be confirmed and rolls. Anything else rolls, as does the first
-  render after enabling the setting, which adds the container, the approval
-  volume and Dingo's watch interval.
+  render after enabling the setting, which adds Dingo's watch interval and,
+  without a signing agent, the container and the approval volume.
 - After a roll. The scrape goes through the pod's stable DNS name, so until the
   new pod is scraped, `loadedCounter` may still be the outgoing pod's. Every
   render that changes the live `keys-checksum` (or creates the StatefulSet)
@@ -654,7 +704,7 @@ everything below applies only when `pools` is set (`resources.UsesPoolList`).
   unobserved or dropped pool is still checked for expiry). A bundle that fails,
   a missing Secret
   or, with more than one pool, a vote key, drops that pool from the YAML, the
-  volumes, the approvals and `keys-pool`; the other pools keep forging after
+  volumes and `keys-pool`; the other pools keep forging after
   one pod roll, and the pool is reported in `status.pools` (`keysValid: false`,
   reason `PoolKeysRejected` or `KeysSecretMissing`) with the node `Degraded`.
   Only when every pool is dropped is the node refused as a whole: the live
@@ -674,14 +724,12 @@ everything below applies only when `pools` is set (`resources.UsesPoolList`).
 - Template stability. `keys-checksum` is the checksum of each accepted pool's
   Secret without its opcert and KES key (`staticKeysChecksum`), keyed by pool
   ID, so it covers every Secret's static entries and the set of pools but not
-  a new opcert. A new opcert goes through the approval ConfigMap
-  (`<name>-keys-approval`, one key per pool ID holding the SHA-256 of that
-  pool's opcert) and the staging container (`syncPoolListKeysScript`), which
-  copies a pool's opcert into `/keys/<pool id>/` only when its digest is
-  approved. Dingo reloads it through `CARDANO_SHELLEY_KEY_WATCH_INTERVAL`,
-  which list mode always sets. So list mode is always in-place, with or
-  without `rotation.reloadInPlace`, and has none of the single-pool
-  counter-confirmation and timeout-roll machinery (`decideKeysRollout`): the
+  a new opcert. A new opcert reaches Dingo from the agent, so a list node has
+  no approval ConfigMap or staging container, and the operator deletes an
+  approval ConfigMap an earlier render left. Dingo's key watch interval
+  (`CARDANO_SHELLEY_KEY_WATCH_INTERVAL`) is still set in list mode. So list
+  mode is always in-place, with or without `rotation.reloadInPlace`, and has
+  none of the single-pool counter-confirmation and timeout-roll machinery (`decideKeysRollout`): the
   node-level `keys-static-checksum` and `keys-counter` annotations are not
   written. The agent client certificate checksum and its hold behave as for
   one pool.
@@ -704,10 +752,8 @@ everything below applies only when `pools` is set (`resources.UsesPoolList`).
   Auto-only), so a per-pool
   opcert is checked against its Secret and chain counters, never against what
   the agent serves; Dingo checks it against the agent when it loads it.
-  `Assisted` updates the approval ConfigMap so the staging container loads a
-  new opcert, and rolls on static key or pool-list changes. `MonitorOnly`
-  withdraws staging approval and leaves the live template unchanged while
-  reporting the replacement.
+  `Assisted` rolls on static key or pool-list changes. `MonitorOnly` leaves
+  the live template unchanged while reporting the replacement.
 - Status. `status.pools[]` (keyed by hex pool ID, cleared once the node no
   longer uses a pool list) holds `keysValid`,
   reason, message, `onDiskCounter`, `onChainCounter`/`At`, `loadedCounter`,

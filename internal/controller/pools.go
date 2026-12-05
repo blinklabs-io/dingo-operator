@@ -19,10 +19,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -238,34 +236,6 @@ func poolsKeysChecksum(accepted []*poolBundle) string {
 	return checksumData(data)
 }
 
-// approvedPoolDigests returns, by pool ID, the digest of each accepted pool's
-// opcert, which the staging container may stage into the running node.
-func approvedPoolDigests(accepted []*poolBundle) map[string]string {
-	digests := make(map[string]string, len(accepted))
-	for _, b := range accepted {
-		digests[b.id] = approvedKeysDigest(b.secret.Data, true)
-	}
-	return digests
-}
-
-// upsertPoolKeysApprovalConfigMap records the digests of the opcerts the
-// staging container may stage.
-func (r *DingoNodeReconciler) upsertPoolKeysApprovalConfigMap(
-	ctx context.Context,
-	dn *dingov1alpha1.DingoNode,
-	digests map[string]string,
-) error {
-	desired := resources.BuildPoolKeysApprovalConfigMap(dn, digests)
-	cm := &corev1.ConfigMap{
-		ObjectMeta: objectMeta(desired.Name, desired.Namespace),
-	}
-	return createOrUpdateWithRetry(ctx, r.Client, cm, func() error {
-		cm.Labels = desired.Labels
-		cm.Data = desired.Data
-		return ctrl.SetControllerReference(dn, cm, r.Scheme)
-	})
-}
-
 // upsertPoolsConfigMap writes the rendered pool list.
 func (r *DingoNodeReconciler) upsertPoolsConfigMap(
 	ctx context.Context,
@@ -285,9 +255,9 @@ func (r *DingoNodeReconciler) upsertPoolsConfigMap(
 
 // reconcilePoolKeys validates every pool's bundle and decides what the pod is
 // rendered with: the pools whose bundle is accepted, the checksum that rolls
-// the pod when any of their static key material or the pool list changes, and
-// the approval that lets a new opcert reach the running node without a roll.
-// A pool whose bundle is refused is left out of the pool list and reported in
+// the pod when any of their static key material or the pool list changes. A
+// new opcert reaches the running node from the agent, so no approval
+// ConfigMap is kept, and one an earlier render left is removed. A pool whose bundle is refused is left out of the pool list and reported in
 // status.pools, so the other pools keep forging; when every bundle is refused
 // the live pod template is kept, as for a refused single-pool bundle. In Auto
 // rotation the live template is also kept while a refused pool's Secret holds
@@ -300,6 +270,11 @@ func (r *DingoNodeReconciler) reconcilePoolKeys(
 	opts *resources.RenderOptions,
 ) (keepTemplate bool, holdMessage string, err error) {
 	holdMessage = templateHeldMessage
+	// A pool-list node signs through the agent, so it runs no staging
+	// container and keeps no approval ConfigMap, whichever pools are refused.
+	if err := r.deleteKeysApprovalConfigMap(ctx, dn); err != nil {
+		return false, "", err
+	}
 	syncPoolStatuses(dn)
 	bundles, err := r.evaluatePools(ctx, dn)
 	if err != nil {
@@ -331,9 +306,6 @@ func (r *DingoNodeReconciler) reconcilePoolKeys(
 		dingov1alpha1.RotationModeMonitorOnly
 	liveHasKeys := live.exists && live.checksum != ""
 	if monitorOnly && liveHasKeys {
-		if err := r.clearKeysApprovalConfigMap(ctx, dn); err != nil {
-			return false, "", err
-		}
 		if opts.KeysChecksum != live.checksum {
 			// MonitorOnly reports replacement bundles but does not change the
 			// pool set or static key material the live pod stages.
@@ -372,18 +344,6 @@ func (r *DingoNodeReconciler) reconcilePoolKeys(
 		r.rejectSigningAgentCert(ctx, dn, problem)
 	}
 
-	// A fresh or keyless node needs its initial approval ConfigMap. Once it has
-	// live keys in MonitorOnly mode, every staging approval is withdrawn.
-	if !monitorOnly || !liveHasKeys {
-		if err := r.upsertPoolKeysApprovalConfigMap(
-			ctx, dn, approvedPoolDigests(accepted),
-		); err != nil {
-			return false, "", fmt.Errorf(
-				"apply keys approval configmap: %w",
-				err,
-			)
-		}
-	}
 	// The pool list is read at startup only, so a held template keeps the
 	// list its pod started with. So does a template fenced from moving to
 	// another agent: a pod restarted while several run would otherwise read
@@ -686,11 +646,16 @@ func (r *DingoNodeReconciler) mergePoolPods(
 	statuses []*forgestatus.Status,
 	before map[string]scrapedPodRead,
 	merged *forgestatus.Status,
+	loaded map[string]int64,
 ) (map[string]bool, bool) {
 	if len(statuses) == 1 {
 		if st := statuses[0]; st != nil {
 			*merged = *st
-			return r.runningPools(ctx, dn, podNames[0], before[podNames[0]])
+			running, known := r.runningPools(
+				ctx, dn, podNames[0], before[podNames[0]],
+			)
+			noteLoaded(loaded, poolMetricsByID(running, st))
+			return running, known
 		}
 	}
 	merged.Pools = map[string]*forgestatus.PoolMetrics{}
@@ -706,6 +671,7 @@ func (r *DingoNodeReconciler) mergePoolPods(
 		allKnown = allKnown && known
 		maps.Copy(running, podRunning)
 		byID := poolMetricsByID(podRunning, st)
+		noteLoaded(loaded, byID)
 		// A pod that stages a pool and reports nothing for it is the one
 		// furthest behind on it, not a pod to skip.
 		for id := range podRunning {
@@ -930,20 +896,27 @@ func (r *DingoNodeReconciler) refreshPoolOnChainCounters(
 		}
 		hashes = append(hashes, parsed)
 	}
-	addr := net.JoinHostPort(
-		fmt.Sprintf("%s.%s.svc.cluster.local", dn.Name, dn.Namespace),
-		strconv.Itoa(resources.PortNodeToClient),
-	)
 
 	attempt := onChainAttempt{at: time.Now(), poolID: listKey, list: true}
-	counters, err := fetcher.FetchPools(ctx, onchain.Query{
-		Address:      addr,
-		NetworkMagic: magic,
-	}, hashes)
-	found := make(map[string]int64, len(counters))
-	for _, h := range hashes {
-		if c, ok := counters[h]; ok && c.Found {
-			found[h.String()] = c.Value
+	var err error
+	answered := false
+	found := map[string]int64{}
+	for _, addr := range onChainAddresses(dn) {
+		counters, ferr := fetcher.FetchPools(ctx, onchain.Query{
+			Address:      addr,
+			NetworkMagic: magic,
+		}, hashes)
+		if ferr != nil {
+			err = ferr
+		} else {
+			answered = true
+		}
+		for _, h := range hashes {
+			if c, ok := counters[h]; ok && c.Found {
+				if v, seen := found[h.String()]; !seen || c.Value > v {
+					found[h.String()] = c.Value
+				}
+			}
 		}
 	}
 	switch {
@@ -955,7 +928,7 @@ func (r *DingoNodeReconciler) refreshPoolOnChainCounters(
 		if err != nil {
 			attempt.message += "; " + err.Error()
 		}
-	case err != nil:
+	case err != nil && !answered:
 		log.FromContext(ctx).V(1).Info(
 			"on-chain opcert counters unavailable", "error", err.Error(),
 		)
@@ -999,6 +972,10 @@ func (r *DingoNodeReconciler) applyPoolCounterAttempt(
 	}
 	for id, v := range attempt.counters {
 		ps := poolStatus(dn, id)
+		if v < ps.OnChainCounter &&
+			storedCounterFresh(ps.OnChainCounterAt, attempt.observedAt) {
+			continue
+		}
 		ps.OnChainCounter = v
 		at := metav1.NewTime(attempt.observedAt)
 		ps.OnChainCounterAt = &at

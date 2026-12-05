@@ -50,7 +50,10 @@ operators.
   instead of rolling the pod: after validating it, the operator records its
   digest in the `<name>-keys-approval` ConfigMap, a `sync-block-producer-keys`
   container stages it into `/keys`, and Dingo reloads it on its credential file
-  watch. The rotation completes when the node reports the new opcert counter
+  watch. A node that signs through `signingAgent` has no staging container,
+  approval ConfigMap or approval volume: Dingo takes a new opcert from the
+  agent, and a pod restart stages the keys Secret's current opcert. The
+  rotation completes when the node reports the new opcert counter
   (`status.opcert.loadedCounter`); if it does not within 10 minutes, the pod is
   rolled. A change to any other Secret entry (VRF key, vote key), a new pool,
   or an opcert that reuses the loaded counter (or one approved before the node
@@ -288,6 +291,17 @@ operators.
   below it (the chain would reject blocks forged with it). It fails open: an
   unreachable or unsynced node falls back to the operator's own last accepted
   counter, and the `OnChainCounterAvailable` condition says which applies.
+  The operator dials the pods through the headless Service, in ordinal order,
+  so a pod that is not ready yet (a producer waiting for its first KES key) is
+  still read.
+  The counter is read at the node's immutable tip, so a block that is later
+  rolled back cannot lower a reading that was acted on, and a lower reading
+  replaces a stored one older than 15 minutes. The `OpCertCounterConsistent`
+  condition is False, with reason `AheadOfChain`, while the highest opcert
+  counter any replica has loaded is more than one above an on-chain counter
+  read within the last 15 minutes. It only reports, and it is removed while no
+  such pair can be compared: an older reading, a failed scrape, or no loaded
+  opcert.
   Reaching the port also needs the label
   `dingo.blinklabs.io/node-to-client=allowed` on the client pod — see the
   NetworkPolicy note below.
@@ -759,6 +773,22 @@ process or open API listener does not prove the node has caught up to its peers.
 node's tip slot has not changed for longer than the operator's
 `--tip-stall-threshold` flag (default `10m`; `0` disables the check). On a
 network whose blocks can be more than that apart, raise or disable it.
+
+It is also False, with reason `ChainDiverged`, when a block producer's Dingo
+has refused to forge on a chain it judged diverged from the network's. The
+operator reads the `primary_tip_hash_diverged` and
+`applied_tip_not_primary_ancestor` reasons of
+`dingo_forge_stale_tip_skip_total`, which Dingo counts only at the node's own
+leader slots, and reports the condition for six hours after the last increase.
+Relays never forge and never report it, and a Dingo without that counter is
+unaffected. `ChainDiverged` ranks below `LedgerPipelineHalted` and
+`LedgerPipelineStuck` and above `PeerHeightGap` and `TipNotAdvancing`.
+
+When only the `peer_height_gap` reason rises, the condition is False with
+reason `PeerHeightGap` instead: an upstream is at least K blocks ahead of the
+applied tip, which is lag on the same chain or a fork and not proof of
+divergence. It is held and cleared like `ChainDiverged` and ranks between
+`ChainDiverged` and `TipNotAdvancing`.
 
 ### Termination and connection draining
 

@@ -339,8 +339,9 @@ func TestRelayIngressPeerValidation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dn := apiNode()
-			dn.Spec.RelayService.IngressFrom =
-				[]networkingv1.NetworkPolicyPeer{tc.peer}
+			dn.Spec.RelayService.IngressFrom = []networkingv1.NetworkPolicyPeer{
+				tc.peer,
+			}
 			err := ValidateAPIs(dn)
 			if tc.wantError == "" {
 				require.NoError(t, err)
@@ -454,8 +455,10 @@ func TestAPIProviderHostByImageVersion(t *testing.T) {
 			"blockfrost": true, "utxorpc": true,
 		}},
 		{"custom repository", "example.com/dingo", "0.50.0", map[string]bool{}},
-		{"mirror of old release", "example.com/mirror/dingo", "0.85.0",
-			map[string]bool{}},
+		{
+			"mirror of old release", "example.com/mirror/dingo", "0.85.0",
+			map[string]bool{},
+		},
 		{"non-semver tag", "", "latest", map[string]bool{}},
 	}
 	for _, tc := range cases {
@@ -537,29 +540,60 @@ func TestAPIBlockfrostHostWithAuthToken(t *testing.T) {
 	}{
 		{"0.86.0 token", "0.86.0", map[string]string{token: "t"}, false},
 		{"0.92.3 token", "0.92.3", map[string]string{token: "t"}, false},
-		{"0.92.3 token file", "0.92.3",
-			map[string]string{tokenFile: "/run/token"}, false},
+		{
+			"0.92.3 token file", "0.92.3",
+			map[string]string{tokenFile: "/run/token"},
+			false,
+		},
 		{"0.92.3 empty token", "0.92.3", map[string]string{token: ""}, true},
 		{"0.92.3 no token", "0.92.3", nil, true},
-		{"0.92.3 token with API TLS", "0.92.3",
-			map[string]string{token: "t", apiTLS: "server"}, true},
-		{"0.92.3 token with API TLS disabled", "0.92.3",
-			map[string]string{token: "t", apiTLS: "disabled"}, false},
-		{"0.92.3 token with provider TLS override", "0.92.3",
-			map[string]string{token: "t", apiTLS: "server",
-				tls: "{mode: disabled}"}, false},
-		{"0.92.3 token with provider TLS", "0.92.3",
-			map[string]string{token: "t",
-				tls: "{mode: server, certFilePath: /c, keyFilePath: /k}"},
-			true},
-		{"0.92.3 token with provider TLS inheriting API TLS", "0.92.3",
-			map[string]string{token: "t", apiTLS: "server",
-				tls: "{certFilePath: /c, keyFilePath: /k}"}, true},
-		{"0.92.3 token with malformed provider TLS", "0.92.3",
-			map[string]string{token: "t", tls: "{mode: server"}, false},
-		{"0.92.3 token with provider TLS file", "0.92.3",
-			map[string]string{token: "t", apiTLS: "server",
-				tls + "_FILE": "/run/tls"}, false},
+		{
+			"0.92.3 token with API TLS", "0.92.3",
+			map[string]string{token: "t", apiTLS: "server"},
+			true,
+		},
+		{
+			"0.92.3 token with API TLS disabled", "0.92.3",
+			map[string]string{token: "t", apiTLS: "disabled"},
+			false,
+		},
+		{
+			"0.92.3 token with provider TLS override", "0.92.3",
+			map[string]string{
+				token: "t", apiTLS: "server",
+				tls: "{mode: disabled}",
+			},
+			false,
+		},
+		{
+			"0.92.3 token with provider TLS", "0.92.3",
+			map[string]string{
+				token: "t",
+				tls:   "{mode: server, certFilePath: /c, keyFilePath: /k}",
+			},
+			true,
+		},
+		{
+			"0.92.3 token with provider TLS inheriting API TLS", "0.92.3",
+			map[string]string{
+				token: "t", apiTLS: "server",
+				tls: "{certFilePath: /c, keyFilePath: /k}",
+			},
+			true,
+		},
+		{
+			"0.92.3 token with malformed provider TLS", "0.92.3",
+			map[string]string{token: "t", tls: "{mode: server"},
+			false,
+		},
+		{
+			"0.92.3 token with provider TLS file", "0.92.3",
+			map[string]string{
+				token: "t", apiTLS: "server",
+				tls + "_FILE": "/run/tls",
+			},
+			false,
+		},
 		{"0.92.4 token", "0.92.4", map[string]string{token: "t"}, true},
 		{"0.94.2 token", "0.94.2", map[string]string{token: "t"}, true},
 	}
