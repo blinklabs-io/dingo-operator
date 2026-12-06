@@ -14,10 +14,10 @@ github.com/bits-and-blooms/bitset v1.25.0 h1:0Ro0qF4abCkM6SqWPVj29sFhAbMPAZpaDD7
 github.com/bits-and-blooms/bitset v1.25.0/go.mod h1:7hO7Gc7Pp1vODcmWvKMRA9BNmbv6a/7QIWpPxHddWR8=
 github.com/blang/semver/v4 v4.0.0 h1:1PFHFE6yCCTv8C1TeyNNarDzntLi7wMI5i/pzqYIsAM=
 github.com/blang/semver/v4 v4.0.0/go.mod h1:IbckMUScFkM3pff0VJDNKRiT6TG/YpiHIM2yvyW5YoQ=
-github.com/blinklabs-io/gouroboros v0.221.0 h1:O2fWwo6TbuHIoPXzoZ7Wzvsr+pNjlhkx6ZxasMdA/ew=
-github.com/blinklabs-io/gouroboros v0.221.0/go.mod h1:3KyCOoIi4MIly6sGwdETs1cg1dRYmOdOj18+hXrtqCs=
-github.com/blinklabs-io/ouroboros-mock v0.21.3 h1:eEBdhzciAGruK1ivvIfwO33MDMDJ8kzKWXX+y/jmZvo=
-github.com/blinklabs-io/ouroboros-mock v0.21.3/go.mod h1:Fy+eAnw14pb0XH1mgloQJGFSM+5frcojTyIe59RHWgs=
+github.com/blinklabs-io/gouroboros v0.222.0 h1:2el6+1W8KUhhrVx+feHx2eRnYWoDNHmGTF6GiZC9AYo=
+github.com/blinklabs-io/gouroboros v0.222.0/go.mod h1:DyWGMPTlnwSAZ7FikMwv96xVSMEy5GpWF5W4ruQclBI=
+github.com/blinklabs-io/ouroboros-mock v0.21.4 h1:MYv+NIH3dtEhPm53n4ryRfz8blAl0bwhbk5Cr+DV4uI=
+github.com/blinklabs-io/ouroboros-mock v0.21.4/go.mod h1:iPMDGrhbMoUHG0kacUuCog+PNYptqF34pBokxkQAauU=
 github.com/blinklabs-io/plutigo v0.13.0 h1:+yC0Uy/HkeD3mIFufweKL0YEtrkDwXKkcJa61ujzJ28=
 github.com/blinklabs-io/plutigo v0.13.0/go.mod h1:BOR44zd7mNB2ptWa8DDpV2+lMrzrLNh7D504ZgUKJCI=
 github.com/btcsuite/btcd/btcec/v2 v2.5.1 h1:zDnj4h0PTlFz69xIhoGGXYkkkYxPgTv/AfjBxQQLlnE=

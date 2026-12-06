@@ -3,7 +3,7 @@ module github.com/blinklabs-io/dingo-operator
 go 1.26.11
 
 require (
-	github.com/blinklabs-io/gouroboros v0.221.0
+	github.com/blinklabs-io/gouroboros v0.222.0
 	github.com/consensys/gnark-crypto v0.22.0
 	github.com/go-logr/logr v1.4.4
 	github.com/stretchr/testify v1.12.1
