@@ -143,6 +143,21 @@ func (r *DingoNodeReconciler) checkCloneSource(
 	opts resources.RenderOptions,
 	name string,
 ) (*corev1.PersistentVolumeClaim, *cloneRefusal, error) {
+	// The StatefulSet starts its lower ordinals first, so a source that is one
+	// of this node's own claims would be mounted again before the driver,
+	// under WaitForFirstConsumer only once the new ordinal is scheduled, takes
+	// the clone.
+	template := opts.DataVolumeName
+	if template == "" {
+		template = resources.DefaultDataVolumeName
+	}
+	if _, own := claimOrdinal(name, template, dn.Name); own {
+		return nil, &cloneRefusal{"SourceIsOwnClaim", fmt.Sprintf(
+			"clone source claim %s is a data claim of this node, which would "+
+				"run on it while the clone is taken; clone from a claim of "+
+				"another, stopped node", name,
+		)}, nil
+	}
 	reader := r.uncachedReader()
 	source := &corev1.PersistentVolumeClaim{}
 	err := reader.Get(ctx, client.ObjectKey{Name: name, Namespace: dn.Namespace}, source)

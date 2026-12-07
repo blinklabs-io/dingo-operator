@@ -769,6 +769,9 @@ The source must be a Bound filesystem claim in the node's namespace and:
 - sit where a pod of this node can reach it: if `spec.nodeSelector` fixes a
   label that the source volume's node affinity requires with another value, the
   clone could not be placed in the source's zone and is refused;
+- not be one of this node's own data claims: the StatefulSet starts its lower
+  ordinals first, so the source would be mounted again before its clone is
+  taken. Clone a new replica from a claim of another, stopped DingoNode;
 - not be mounted by a running pod.
 
 The last rule is the consistency guarantee. A clone of a volume that is being
@@ -782,7 +785,7 @@ the StatefulSet is held at the ordinals that already have a claim, so no pod
 starts a full resync on an empty claim. Reasons: `SourceNotFound`,
 `SourceNotBound`, `SourceIncompatible`, `StorageClassMismatch`,
 `TargetTooSmall`, `StorageClassNotFound`, `SourceVolumeNotFound`,
-`CloningUnsupported`, `ZoneMismatch`, `SourceInUse`, `ClonePending` (claims
+`CloningUnsupported`, `ZoneMismatch`, `SourceIsOwnClaim`, `SourceInUse`, `ClonePending` (claims
 created, waiting to bind; a `WaitForFirstConsumer` class binds once a pod is
 scheduled), `CloneProvisioningFailed` (a claim is Pending and the driver
 reported `ProvisioningFailed` on it; the condition carries the message, for

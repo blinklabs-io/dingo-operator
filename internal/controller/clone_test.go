@@ -565,3 +565,41 @@ func TestDataClonePendingClaimReportsProvisioningFailure(t *testing.T) {
 	assert.Equal(t, metav1.ConditionTrue, cond.Status)
 	assert.Equal(t, "Cloned", cond.Reason)
 }
+
+// A StatefulSet starts its lower ordinals first, so a source that is one of the
+// node's own data claims would be mounted again before its clone is taken.
+func TestDataCloneRefusesOwnDataClaim(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		source   string
+		replicas int32
+		reason   string
+	}{
+		{name: "ordinal zero", source: "dingo-data-relay-0",
+			replicas: 1, reason: "SourceIsOwnClaim"},
+		{name: "retained ordinal", source: "dingo-data-relay-3",
+			replicas: 0, reason: "SourceIsOwnClaim"},
+		{name: "claim of another node", source: "dingo-data-relay-a-0",
+			replicas: 2, reason: "ClonePending"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dn := cloneNode(2)
+			dn.Spec.Persistence.CloneFrom.ClaimName = tc.source
+			src := cloneSource("nodes")
+			src.Name = tc.source
+			r, c := cloneReconciler(append(cloneStack(), src)...)
+
+			replicas, err := r.reconcileDataClone(context.Background(), dn, cloneOpts(2))
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.replicas, replicas)
+			_, created := getClaim(t, c, "dingo-data-relay-1")
+			assert.Equal(t, tc.reason == "ClonePending", created)
+			cond := meta.FindStatusCondition(dn.Status.Conditions, condDataClone)
+			require.NotNil(t, cond)
+			assert.Equal(t, tc.reason, cond.Reason)
+		})
+	}
+}
