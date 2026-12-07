@@ -57,6 +57,10 @@ const (
 	// SigningAgentCertChecksumAnnotation forces a rollout when the signing
 	// agent client certificate pair changes; Dingo loads it at startup.
 	SigningAgentCertChecksumAnnotation = "dingo.blinklabs.io/signing-agent-cert-checksum"
+	// CapabilityVersionAnnotation records, on the StatefulSet itself, the
+	// spec.image.capabilityVersion its pod template was last rendered for.
+	// It is object metadata, so writing it rolls no pod.
+	CapabilityVersionAnnotation = "dingo.blinklabs.io/capability-version"
 	// ConfigChecksumAnnotation forces a rollout when the config bundle
 	// (config.json + genesis files) referenced by spec.configRef changes.
 	ConfigChecksumAnnotation = "dingo.blinklabs.io/config-checksum"

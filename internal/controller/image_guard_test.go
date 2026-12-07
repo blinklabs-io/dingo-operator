@@ -15,8 +15,10 @@
 package controller
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 
 	dingov1alpha1 "github.com/blinklabs-io/dingo-operator/api/v1alpha1"
 	"github.com/blinklabs-io/dingo-operator/internal/resources"
@@ -88,6 +90,13 @@ func (f *imageFixture) setStatus(current, update string) {
 	f.t.Helper()
 	sts := &appsv1.StatefulSet{}
 	require.NoError(f.t, f.c.Get(f.t.Context(), f.key, sts))
+	// The fake stamps no creationTimestamp, without which every reconcile
+	// would take the create path of upsertStatefulSet rather than the update
+	// a live StatefulSet gets.
+	if sts.CreationTimestamp.IsZero() {
+		sts.CreationTimestamp = metav1.Now()
+		require.NoError(f.t, f.c.Update(f.t.Context(), sts))
+	}
 	sts.Status = appsv1.StatefulSetStatus{
 		ObservedGeneration: sts.Generation, Replicas: 1, ReadyReplicas: 1,
 		CurrentRevision: current, UpdateRevision: update,
@@ -243,15 +252,19 @@ func TestAllowDowngradeFromPermitsOneDowngrade(t *testing.T) {
 	f.ready()
 	assert.Equal(t, "0.85.0", f.mark())
 
-	// The allowance is spent: leaving it set permits nothing further, and
-	// removing it does not refuse the image the node runs.
+	// The allowance is spent: left set, it permits nothing further.
+	further := digestImage("0.80.0", digestC)
+	further.AllowDowngradeFrom = "v0.90.0"
+	f.setImage(further)
+	f.reconcile()
+	f.requireRefused("0.85.0", "0.80.0")
+	assert.Equal(t, "ghcr.io/blinklabs-io/dingo@"+digestA, f.stsImage())
+
+	// Removing it does not refuse the image the node runs.
 	f.setImage(digestImage("0.85.0", digestA))
 	f.reconcile()
 	f.requireNotRefused()
 	assert.Equal(t, "ghcr.io/blinklabs-io/dingo@"+digestA, f.stsImage())
-	f.setImage(digestImage("0.80.0", digestC))
-	f.reconcile()
-	f.requireRefused("0.85.0", "0.80.0")
 }
 
 func TestLegacyImageIsNotGuarded(t *testing.T) {
@@ -323,6 +336,8 @@ func TestCompareCapabilityVersions(t *testing.T) {
 		{"v prefix", "v0.90.0", "0.90.0", 0, true},
 		{"numeric not lexical", "0.9.0", "0.10.0", -1, true},
 		{"pre-release below release", "0.91.0-rc.1", "0.91.0", -1, true},
+		{"numeric pre-release below alphanumeric", "0.90.0-1", "0.90.0-0a", -1, true},
+		{"alphanumeric pre-release above numeric", "0.90.0-0a", "0.90.0-1", 1, true},
 		{"zero-padded pre-release", "0.91.0-01", "0.91.0", 0, false},
 		{"empty", "", "0.91.0", 0, false},
 	} {
@@ -363,4 +378,165 @@ func TestUnparseableCapabilityVersionIsNotRecorded(t *testing.T) {
 	f.setImage(digestImage("0.85.0", digestA))
 	f.reconcile()
 	f.requireRefused("0.90.0", "0.85.0")
+}
+
+// editImage changes spec.image without reporting a new StatefulSet revision:
+// the edit lands before any reconcile has rendered it.
+func (f *imageFixture) editImage(image dingov1alpha1.ImageSpec) {
+	f.t.Helper()
+	dn := f.node()
+	dn.Spec.Image = image
+	require.NoError(f.t, f.c.Update(f.t.Context(), dn))
+}
+
+// A rollout that became Ready before any reconcile recorded it has still run
+// against the volume, so a spec edited back to the previous image in that
+// window is refused.
+func TestReadyRolloutIsRecordedBeforeSpecRevert(t *testing.T) {
+	t.Parallel()
+	f := newImageFixture(t, "0.85.0", digestA)
+	f.reconcile()
+	f.ready()
+	require.Equal(t, "0.85.0", f.mark())
+
+	f.setImage(digestImage("0.90.0", digestB))
+	f.reconcile()
+	require.Equal(t, "ghcr.io/blinklabs-io/dingo@"+digestB, f.stsImage())
+	f.setStatus("rev", "rev")
+
+	f.editImage(digestImage("0.85.0", digestA))
+	f.reconcile()
+
+	f.requireRefused("0.90.0", "0.85.0")
+	assert.Equal(t, "ghcr.io/blinklabs-io/dingo@"+digestB, f.stsImage())
+	assert.Equal(t, "0.90.0", f.mark())
+}
+
+// staleImageStatusClient serves DingoNode reads with an earlier
+// status.image, as an informer cache that lags a status write does.
+type staleImageStatusClient struct {
+	client.Client
+	stale dingov1alpha1.ImageStatus
+}
+
+func (c *staleImageStatusClient) Get(
+	ctx context.Context,
+	key client.ObjectKey,
+	obj client.Object,
+	opts ...client.GetOption,
+) error {
+	if err := c.Client.Get(ctx, key, obj, opts...); err != nil {
+		return err
+	}
+	if dn, ok := obj.(*dingov1alpha1.DingoNode); ok {
+		dn.Status.Image = c.stale
+	}
+	return nil
+}
+
+// A read that predates the status write raising the mark must not let the
+// lower image through, nor write the lower mark back.
+func TestStaleMarkReadDoesNotPermitDowngrade(t *testing.T) {
+	t.Parallel()
+	f := newImageFixture(t, "0.85.0", digestA)
+	f.reconcile()
+	f.ready()
+	f.setImage(digestImage("0.90.0", digestB))
+	f.reconcile()
+	f.ready()
+	require.Equal(t, "0.90.0", f.mark())
+
+	stale := &staleImageStatusClient{
+		Client: f.c,
+		stale: dingov1alpha1.ImageStatus{
+			HighestCapabilityVersion: "0.85.0",
+		},
+	}
+	f.r = reconcilerFor(stale)
+	f.editImage(digestImage("0.85.0", digestA))
+	f.reconcile()
+
+	assert.Equal(t, "ghcr.io/blinklabs-io/dingo@"+digestB, f.stsImage())
+	f.requireRefused("0.90.0", "0.85.0")
+	assert.Equal(t, "0.90.0", f.mark())
+}
+
+// Removing allowDowngradeFrom once the lower image is Ready, before a
+// reconcile has recorded it, must not refuse the image the node runs.
+func TestAllowanceRemovedAfterReadyDowngradeIsNotRefused(t *testing.T) {
+	t.Parallel()
+	f := newImageFixture(t, "0.90.0", digestB)
+	f.reconcile()
+	f.ready()
+
+	allowed := digestImage("0.85.0", digestA)
+	allowed.AllowDowngradeFrom = "0.90.0"
+	f.setImage(allowed)
+	f.reconcile()
+	require.Equal(t, "ghcr.io/blinklabs-io/dingo@"+digestA, f.stsImage())
+	f.setStatus("rev", "rev")
+
+	f.editImage(digestImage("0.85.0", digestA))
+	f.reconcile()
+
+	f.requireNotRefused()
+	assert.Equal(t, "0.85.0", f.mark())
+}
+
+// A capabilityVersion the comparison cannot parse cannot be shown to be at or
+// above the mark, so it is refused unless the allowance names the mark.
+func TestUnparseableTargetIsRefused(t *testing.T) {
+	t.Parallel()
+	f := newImageFixture(t, "0.90.0", digestB)
+	f.reconcile()
+	f.ready()
+
+	f.setImage(digestImage("0.85.0-01", digestA))
+	f.reconcile()
+	f.requireRefused("0.90.0", "0.85.0-01")
+	assert.Equal(t, "ghcr.io/blinklabs-io/dingo@"+digestB, f.stsImage())
+
+	allowed := digestImage("0.85.0-01", digestA)
+	allowed.AllowDowngradeFrom = "0.90.0"
+	f.setImage(allowed)
+	f.reconcile()
+	f.requireNotRefused()
+	assert.Equal(t, "ghcr.io/blinklabs-io/dingo@"+digestA, f.stsImage())
+}
+
+// A refused image must not exempt a running producer from duplicate-forger
+// fencing: an older producer now naming its pool expects it to halt.
+func TestImageRefusedForgerIsStillFenced(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	holder := forgerNode("bp-1", "ns", otherPoolID, "keys-a", time.Hour)
+	newer := forgerNode("bp-2", "ns", conflictPoolID, "keys-b", 0)
+	newer.Spec.Image = digestImage("0.90.0", digestB)
+	newer.Status.Image.HighestCapabilityVersion = "0.90.0"
+	c := conflictClient(t, holder, newer)
+	r := reconcilerFor(c)
+
+	reconcileNode(t, r, newer)
+	var sts appsv1.StatefulSet
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(newer), &sts))
+	require.NotNil(t, sts.Spec.Replicas)
+	require.Equal(t, int32(1), *sts.Spec.Replicas)
+
+	var live dingov1alpha1.DingoNode
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(holder), &live))
+	live.Spec.BlockProducer.PoolID = conflictPoolID
+	require.NoError(t, c.Update(ctx, &live))
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(newer), &live))
+	live.Spec.Image = digestImage("0.85.0", digestA)
+	require.NoError(t, c.Update(ctx, &live))
+
+	reconcileNode(t, r, &live)
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(newer), &sts))
+	require.NotNil(t, sts.Spec.Replicas)
+	assert.Equal(t, int32(0), *sts.Spec.Replicas,
+		"a running duplicate forger must be scaled to zero")
+	assert.Equal(t,
+		"ghcr.io/blinklabs-io/dingo@"+digestB,
+		sts.Spec.Template.Spec.Containers[0].Image,
+	)
 }

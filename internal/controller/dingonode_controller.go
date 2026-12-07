@@ -289,50 +289,9 @@ func (r *DingoNodeReconciler) Reconcile(
 		return ctrl.Result{}, nil
 	}
 
-	err := validateSpec(dn)
-	reason := "InvalidSpec"
-	if err == nil {
-		// Not part of validateSpec: that also judges other nodes when fencing
-		// a forger, and a refused image leaves its pod running with its keys.
-		if derr := checkImageDowngrade(dn); derr != nil {
-			err, reason = derr, reasonImageDowngradeRefused
-		}
-	}
-	if err != nil {
+	if err := validateSpec(dn); err != nil {
 		logger.Info("invalid DingoNode spec", "error", err.Error())
-		// Resources are left as they are, but the running node is still
-		// watched: its KES window keeps closing whatever the spec says. Observe
-		// before setting the InvalidSpec conditions so they win over any
-		// Degraded the observation raises. No autoRotate: it would run without
-		// the validation that rejected this spec (for one, the mainnet refusal
-		// of the in-cluster cold key).
-		r.refreshForgeStatus(ctx, dn)
-		if resources.IsBlockProducer(dn) && dn.Spec.BlockProducer == nil {
-			// refreshForgeStatus reads KES only through spec.blockProducer, so
-			// without it the earlier KES status would read as current.
-			dn.Status.KES = dingov1alpha1.KESStatus{}
-			setRotationDueUnknown(
-				dn,
-				"InvalidSpec",
-				"spec.blockProducer is missing; KES status is not observed",
-			)
-		}
-		// The template is held as well, and a pod recreated under it stages
-		// what the keys Secret holds then.
-		restages, rerr := r.restagesOtherPool(ctx, dn)
-		if rerr != nil {
-			return ctrl.Result{}, rerr
-		}
-		if restages {
-			if herr := r.haltForger(ctx, dn); herr != nil {
-				return ctrl.Result{}, herr
-			}
-		}
-		// Requeue: nothing else reconciles the node until it or an owned
-		// resource changes, which would stop the observation above.
-		return ctrl.Result{RequeueAfter: requeueInterval}, r.markNotReady(
-			ctx, dn, reason, err,
-		)
+		return r.refuseSpec(ctx, dn, "InvalidSpec", err)
 	}
 
 	// validateSpec sees one object; two block producers staging the same pool
@@ -365,6 +324,18 @@ func (r *DingoNodeReconciler) Reconcile(
 				ctx, dn, reasonDuplicateForger, err,
 			)
 		}
+	}
+
+	// After forgerHeld: other nodes' fencing judges dn by validateSpec, so it
+	// counts on dn halting itself here even when its image is refused. The
+	// mark is read from the StatefulSet first, so a rollout that became Ready
+	// since the last status write counts against this spec.
+	if err := r.recordLiveImage(ctx, dn); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := checkImageDowngrade(dn); err != nil {
+		logger.Info("image downgrade refused", "error", err.Error())
+		return r.refuseSpec(ctx, dn, reasonImageDowngradeRefused, err)
 	}
 
 	// Before reconcileResources, because reconcileResources is what validates a
@@ -441,6 +412,47 @@ func (r *DingoNodeReconciler) Reconcile(
 		return ctrl.Result{}, storageErr
 	}
 	return ctrl.Result{RequeueAfter: requeueInterval}, nil
+}
+
+// refuseSpec leaves dn's resources as they are and records why. The running
+// node is still watched: its KES window keeps closing whatever the spec says.
+// It is observed before the refusal's conditions are set, so they win over
+// any Degraded the observation raises. No autoRotate: it would run without
+// the validation that refused this spec (for one, the mainnet refusal of the
+// in-cluster cold key).
+func (r *DingoNodeReconciler) refuseSpec(
+	ctx context.Context,
+	dn *dingov1alpha1.DingoNode,
+	reason string,
+	cause error,
+) (ctrl.Result, error) {
+	r.refreshForgeStatus(ctx, dn)
+	if resources.IsBlockProducer(dn) && dn.Spec.BlockProducer == nil {
+		// refreshForgeStatus reads KES only through spec.blockProducer, so
+		// without it the earlier KES status would read as current.
+		dn.Status.KES = dingov1alpha1.KESStatus{}
+		setRotationDueUnknown(
+			dn,
+			"InvalidSpec",
+			"spec.blockProducer is missing; KES status is not observed",
+		)
+	}
+	// The template is held as well, and a pod recreated under it stages what
+	// the keys Secret holds then.
+	restages, err := r.restagesOtherPool(ctx, dn)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if restages {
+		if err := r.haltForger(ctx, dn); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	// Requeue: nothing else reconciles the node until it or an owned resource
+	// changes, which would stop the observation above.
+	return ctrl.Result{RequeueAfter: requeueInterval}, r.markNotReady(
+		ctx, dn, reason, cause,
+	)
 }
 
 // markNotReady records a spec the operator refuses to run: Degraded, and not
