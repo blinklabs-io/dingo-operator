@@ -230,8 +230,10 @@ It is in status, so it survives an operator restart.
   mark (the refusal message names it). Until the node is Ready on one, any
   number of lower images may be requested. Once it is, the mark drops to that
   image's version and the field stops matching, whether or not it is still set.
-  Remove it then: left in place, it matches again if a later upgrade returns
-  the mark to that version.
+  A version that does not parse never becomes the mark, so it leaves the mark
+  where it was; the StatefulSet Ready on exactly that image and version is not
+  refused, so the field may still be removed. Remove it then: left in place,
+  it matches again if a later upgrade returns the mark to that version.
 - Images without a declared `capabilityVersion` (tag-only, or legacy digest and
   tag pairs) are never refused and never set the mark, because the operator
   has no version to order. Switching a node from a declared version to a

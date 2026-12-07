@@ -171,22 +171,32 @@ func setRenderedCapability(
 // before the spec is judged against it. The spec may have changed since the
 // last status write, or that write may not have reached the cache yet; the
 // StatefulSet's own record of its template does not depend on either.
+//
+// It reports whether that StatefulSet is Ready on the image and
+// capabilityVersion dn renders. That template was accepted when it was
+// applied and nothing would roll, so it is not refused; this keeps a node
+// Ready on a version that does not parse, which never lowers the mark,
+// accepted once allowDowngradeFrom is removed.
 func (r *DingoNodeReconciler) recordLiveImage(
 	ctx context.Context,
 	dn *dingov1alpha1.DingoNode,
-) error {
+) (bool, error) {
 	sts := &appsv1.StatefulSet{}
 	if err := r.Get(ctx, client.ObjectKeyFromObject(dn), sts); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
 	if !metav1.IsControlledBy(sts, dn) {
-		return nil
+		return false, nil
 	}
-	recordImageHighWater(dn, sts, statefulSetReady(sts, desiredReplicas(dn)))
-	return nil
+	ready := statefulSetReady(sts, desiredReplicas(dn))
+	recordImageHighWater(dn, sts, ready)
+	version := renderedCapability(dn)
+	return ready && version != "" &&
+		sts.Annotations[resources.CapabilityVersionAnnotation] == version &&
+		resources.RunsImage(sts, dn), nil
 }
 
 // recordImageHighWater sets status.image.highestCapabilityVersion once the

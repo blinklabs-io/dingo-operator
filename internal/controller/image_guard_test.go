@@ -540,3 +540,31 @@ func TestImageRefusedForgerIsStillFenced(t *testing.T) {
 		sts.Spec.Template.Spec.Containers[0].Image,
 	)
 }
+
+// A version that does not parse never becomes the mark, so an allowed
+// downgrade to one leaves the mark where it was. Once the node is Ready on
+// it, removing the allowance must not refuse the image the node runs, while a
+// different image at that version is still refused.
+func TestUnparseableAllowedImageStaysAcceptedWithoutAllowance(t *testing.T) {
+	t.Parallel()
+	f := newImageFixture(t, "0.90.0", digestB)
+	f.reconcile()
+	f.ready()
+
+	allowed := digestImage("0.85.0-01", digestA)
+	allowed.AllowDowngradeFrom = "0.90.0"
+	f.setImage(allowed)
+	f.reconcile()
+	f.ready()
+	require.Equal(t, "0.90.0", f.mark())
+
+	f.editImage(digestImage("0.85.0-01", digestA))
+	f.reconcile()
+	f.requireNotRefused()
+	assert.Equal(t, "ghcr.io/blinklabs-io/dingo@"+digestA, f.stsImage())
+
+	f.editImage(digestImage("0.85.0-01", digestC))
+	f.reconcile()
+	f.requireRefused("0.90.0", "0.85.0-01")
+	assert.Equal(t, "ghcr.io/blinklabs-io/dingo@"+digestA, f.stsImage())
+}

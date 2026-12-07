@@ -330,10 +330,11 @@ func (r *DingoNodeReconciler) Reconcile(
 	// counts on dn halting itself here even when its image is refused. The
 	// mark is read from the StatefulSet first, so a rollout that became Ready
 	// since the last status write counts against this spec.
-	if err := r.recordLiveImage(ctx, dn); err != nil {
+	running, err := r.recordLiveImage(ctx, dn)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := checkImageDowngrade(dn); err != nil {
+	if err := checkImageDowngrade(dn); err != nil && !running {
 		logger.Info("image downgrade refused", "error", err.Error())
 		return r.refuseSpec(ctx, dn, reasonImageDowngradeRefused, err)
 	}
