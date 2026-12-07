@@ -1621,6 +1621,8 @@ spec:
                 x-kubernetes-validations:
                 - message: capabilityVersion requires digest
                   rule: '!has(self.capabilityVersion) || has(self.digest)'
+                - message: allowDowngradeFrom requires capabilityVersion
+                  rule: '!has(self.allowDowngradeFrom) || has(self.capabilityVersion)'
                 - message: capabilityVersion is required for a new digest, a digest
                     or tag change, or once declared
                   optionalOldSelf: true

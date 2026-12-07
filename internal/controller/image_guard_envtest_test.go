@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -65,4 +66,23 @@ func TestCRDKeepsImageDowngradeState(t *testing.T) {
 	assert.Equal(t, reasonImageDowngradeRefused, cond.Reason)
 	live := getStatefulSet(t, ctx, c, dn.Name, ns)
 	assert.Equal(t, rolled, live.Spec.Template.Spec.Containers[0].Image)
+}
+
+// validateSpec refuses allowDowngradeFrom without capabilityVersion, and an
+// invalid producer stops holding its pool against a duplicate. The API server
+// rejects the spec first, so a stored node never reaches that state.
+func TestCRDRejectsAllowDowngradeFromWithoutCapabilityVersion(t *testing.T) {
+	t.Parallel()
+	c, ctx := startEnv(t)
+	const ns = "image-guard-cel"
+	createNamespace(t, ctx, c, ns)
+
+	dn := relayNode("tag-only", ns, "preview")
+	dn.Spec.Image = dingov1alpha1.ImageSpec{
+		Tag: "0.90.0", AllowDowngradeFrom: "0.91.0",
+	}
+	err := c.Create(ctx, dn)
+	require.Error(t, err)
+	assert.True(t, apierrors.IsInvalid(err), err.Error())
+	assert.Contains(t, err.Error(), "allowDowngradeFrom")
 }
