@@ -214,15 +214,20 @@ It is in status, so it survives an operator restart.
   versions, and the existing StatefulSet and pod untouched.
 - `spec.image.allowDowngradeFrom` overrides one refusal. It must equal the
   mark (the refusal message names it). When the node is Ready on the lower
-  image the mark drops to that version, so the field matches nothing afterwards
-  and does not permit a later downgrade. Remove it once the node is Ready.
+  image the mark drops to that version and the field stops matching. Remove it
+  once the node is Ready: left in place, it matches again if a later upgrade
+  returns the mark to that version.
 - Images without a declared `capabilityVersion` (tag-only, or legacy digest and
   tag pairs) are never refused and never raise the mark, because the operator
   has no version to order. Switching a node from a declared version to a
   tag-only image is therefore not guarded.
 - Versions are compared as semantic versions; a leading `v` is ignored and a
-  pre-release sorts below its release. A value that does not parse is not
-  compared.
+  pre-release sorts below its release. A value that does not parse (a
+  zero-padded numeric pre-release, which the CRD pattern admits) is not
+  compared and never becomes the mark.
+- The mark belongs to the `DingoNode`, not the volume. A `DingoNode` deleted
+  and recreated over a retained claim starts without one, and the first image
+  Ready on it sets the mark.
 
 ## OpCert rotation state machine (block producers)
 

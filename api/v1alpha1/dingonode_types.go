@@ -133,10 +133,10 @@ type ImageSpec struct {
 	// than one already rolled out against the volume. Set this to the
 	// highest version named in the refusal after restoring an older volume,
 	// or when the schema is known to be compatible. Once the node is Ready
-	// on the lower image the status value drops to it and this field no
-	// longer matches anything, so it does not permit a later downgrade;
-	// remove it afterwards. Images without a capabilityVersion are never
-	// refused.
+	// on the lower image the status value drops to it and this field stops
+	// matching. Remove it then: left in place, it matches again if a later
+	// upgrade returns the status value to it. Images without a
+	// capabilityVersion are never refused.
 	// +kubebuilder:validation:MaxLength=64
 	// +kubebuilder:validation:Pattern=`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`
 	// +optional
