@@ -59,7 +59,7 @@ func (r *DingoNodeReconciler) reconcileDataClone(
 		source  *corev1.PersistentVolumeClaim
 		refusal *cloneRefusal
 		pending int
-		failure string
+		waiting []*corev1.PersistentVolumeClaim
 		lost    string
 		cloned  int
 		kept    int
@@ -85,9 +85,7 @@ func (r *DingoNodeReconciler) reconcileDataClone(
 				}
 			default:
 				pending++
-				if failure == "" {
-					failure = r.cloneProvisioningFailure(ctx, existing)
-				}
+				waiting = append(waiting, existing)
 			}
 			continue
 		}
@@ -120,6 +118,10 @@ func (r *DingoNodeReconciler) reconcileDataClone(
 		}
 		allowed++
 		pending++
+	}
+	failure := ""
+	if refusal == nil && lost == "" {
+		failure = r.cloneProvisioningFailure(ctx, dn.Namespace, waiting)
 	}
 	condition := metav1.Condition{
 		Type: condDataClone, ObservedGeneration: dn.Generation,
@@ -428,24 +430,50 @@ func selectorExcludesTerm(
 }
 
 // cloneProvisioningFailure returns the message of the newest ProvisioningFailed
-// event of a cloned claim that has not bound, or "". A driver that cannot clone
-// the source, or cannot place the clone in the source's zone, fails here and
-// the claim stays Pending until the cause is fixed; the operator never replaces
-// the claim. The event read is best effort: an error leaves the condition at
-// ClonePending.
+// event of the first cloned claim, among claims that have not bound, that has
+// one, or "". A driver that cannot clone the source, or cannot place the clone
+// in the source's zone, fails here and the claim stays Pending until the cause
+// is fixed; the operator never replaces the claim. Events are listed once, and
+// the API server returns only the ProvisioningFailed events of claims. The
+// event read is best effort: an error leaves the condition at ClonePending.
 func (r *DingoNodeReconciler) cloneProvisioningFailure(
-	ctx context.Context, claim *corev1.PersistentVolumeClaim,
+	ctx context.Context,
+	namespace string,
+	claims []*corev1.PersistentVolumeClaim,
 ) string {
-	events := &corev1.EventList{}
-	if err := r.uncachedReader().List(ctx, events, client.InNamespace(claim.Namespace)); err != nil {
+	if len(claims) == 0 {
 		return ""
 	}
+	events := &corev1.EventList{}
+	if err := r.uncachedReader().List(ctx, events,
+		client.InNamespace(namespace),
+		client.MatchingFields{
+			"involvedObject.kind": "PersistentVolumeClaim",
+			"reason":              "ProvisioningFailed",
+		},
+	); err != nil {
+		return ""
+	}
+	for _, claim := range claims {
+		if newest := newestProvisioningFailure(events.Items, claim); newest != nil {
+			return fmt.Sprintf("cloned data claim %s cannot be provisioned: %s",
+				claim.Name, newest.Message)
+		}
+	}
+	return ""
+}
+
+// newestProvisioningFailure returns the newest ProvisioningFailed event of
+// claim among events, or nil.
+func newestProvisioningFailure(
+	events []corev1.Event, claim *corev1.PersistentVolumeClaim,
+) *corev1.Event {
 	var (
 		newest *corev1.Event
 		at     metav1.Time
 	)
-	for i := range events.Items {
-		e := &events.Items[i]
+	for i := range events {
+		e := &events[i]
 		ref := e.InvolvedObject
 		if e.Reason != "ProvisioningFailed" ||
 			ref.Kind != "PersistentVolumeClaim" ||
@@ -464,9 +492,5 @@ func (r *DingoNodeReconciler) cloneProvisioningFailure(
 			newest, at = e, when
 		}
 	}
-	if newest == nil {
-		return ""
-	}
-	return fmt.Sprintf("cloned data claim %s cannot be provisioned: %s",
-		claim.Name, newest.Message)
+	return newest
 }

@@ -34,6 +34,7 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 const cloneSourceName = "synced-data"
@@ -79,6 +80,13 @@ func cloneSource(namespace string) *corev1.PersistentVolumeClaim {
 func cloneReconciler(
 	objs ...client.Object,
 ) (*DingoNodeReconciler, client.Client) {
+	c := cloneClientBuilder(objs...).Build()
+	return reconcilerFor(c), c
+}
+
+// cloneClientBuilder is a fake client that serves the Event field selectors
+// the API server supports and the clone code uses.
+func cloneClientBuilder(objs ...client.Object) *fake.ClientBuilder {
 	scheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		panic(err)
@@ -86,8 +94,14 @@ func cloneReconciler(
 	if err := dingov1alpha1.AddToScheme(scheme); err != nil {
 		panic(err)
 	}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
-	return reconcilerFor(c), c
+	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
+		WithIndex(&corev1.Event{}, "reason", func(o client.Object) []string {
+			return []string{o.(*corev1.Event).Reason}
+		}).
+		WithIndex(&corev1.Event{}, "involvedObject.kind",
+			func(o client.Object) []string {
+				return []string{o.(*corev1.Event).InvolvedObject.Kind}
+			})
 }
 
 const cloneDriver = "csi.example.com"
@@ -863,4 +877,94 @@ func TestNodeSelectorReachesVolume(t *testing.T) {
 			assert.Equal(t, tc.want, nodeSelectorReachesVolume(selector, pv))
 		})
 	}
+}
+
+// Pending cloned claims are checked for provisioning failures with one Event
+// list per reconcile, narrowed by the API server, not one unfiltered list of
+// the namespace per claim.
+func TestDataCloneListsEventsOncePerReconcile(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	var lists []*client.ListOptions
+	c := cloneClientBuilder(append(cloneStack(), cloneSource("nodes"))...).
+		WithInterceptorFuncs(interceptor.Funcs{
+			List: func(
+				ctx context.Context,
+				c client.WithWatch,
+				list client.ObjectList,
+				opts ...client.ListOption,
+			) error {
+				if _, ok := list.(*corev1.EventList); ok {
+					lo := &client.ListOptions{}
+					lo.ApplyOptions(opts)
+					lists = append(lists, lo)
+				}
+				return c.List(ctx, list, opts...)
+			},
+		}).Build()
+	r := reconcilerFor(c)
+	dn := cloneNode(2)
+	_, err := r.reconcileDataClone(ctx, dn, cloneOpts(2))
+	require.NoError(t, err)
+	lists = nil
+
+	_, err = r.reconcileDataClone(ctx, dn, cloneOpts(2))
+
+	require.NoError(t, err)
+	require.Len(t, lists, 1, "two pending claims, one Event list")
+	assert.Equal(t, "nodes", lists[0].Namespace)
+	require.NotNil(t, lists[0].FieldSelector)
+	assert.False(t, lists[0].FieldSelector.Empty())
+}
+
+// The Event field selector is evaluated by a real API server: one it rejected
+// would leave every provisioning failure reported as ClonePending.
+func TestCloneProvisioningFailureFromAPIServer(t *testing.T) {
+	c, ctx := startEnv(t)
+	createNamespace(t, ctx, c, "clone-events")
+	claim := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "dingo-data-relay-0", Namespace: "clone-events",
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{
+				corev1.ReadWriteOnce,
+			},
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{
+					corev1.ResourceStorage: resource.MustParse("1Gi"),
+				},
+			},
+		},
+	}
+	require.NoError(t, c.Create(ctx, claim))
+	event := func(name, kind, object, reason, message string) *corev1.Event {
+		return &corev1.Event{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      name,
+				Namespace: "clone-events",
+			},
+			InvolvedObject: corev1.ObjectReference{
+				Kind: kind, Name: object, Namespace: "clone-events",
+				UID: claim.UID,
+			},
+			Reason: reason, Message: message, Type: corev1.EventTypeWarning,
+		}
+	}
+	for _, e := range []*corev1.Event{
+		event("a", "PersistentVolumeClaim", claim.Name, "Provisioning", "started"),
+		event("b", "Pod", claim.Name, "ProvisioningFailed", "a pod"),
+		event("c", "PersistentVolumeClaim", claim.Name, "ProvisioningFailed",
+			"clone source is in another zone"),
+	} {
+		require.NoError(t, c.Create(ctx, e))
+	}
+	r := reconcilerFor(c)
+
+	got := r.cloneProvisioningFailure(
+		ctx, "clone-events", []*corev1.PersistentVolumeClaim{claim},
+	)
+
+	assert.Contains(t, got, claim.Name)
+	assert.Contains(t, got, "clone source is in another zone")
 }
