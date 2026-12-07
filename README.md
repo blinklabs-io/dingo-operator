@@ -762,6 +762,13 @@ The source must be a Bound filesystem claim in the node's namespace and:
   labels as this node's claims. Claims the operator creates carry both; label an
   older claim by hand once you know its network and storage mode;
 - have a capacity no larger than `persistence.size`;
+- be a volume of the CSI driver its storage class names, with the class and
+  volume readable by the operator. A provisioner that is not a CSI driver (the
+  rancher local-path class, the k3s default, for one) ignores a clone source
+  and binds an empty volume, so such a source is refused;
+- sit where a pod of this node can reach it: if `spec.nodeSelector` fixes a
+  label that the source volume's node affinity requires with another value, the
+  clone could not be placed in the source's zone and is refused;
 - not be mounted by a running pod.
 
 The last rule is the consistency guarantee. A clone of a volume that is being
@@ -774,9 +781,14 @@ The `DataCloneReady` condition reports the outcome. While a source is refused
 the StatefulSet is held at the ordinals that already have a claim, so no pod
 starts a full resync on an empty claim. Reasons: `SourceNotFound`,
 `SourceNotBound`, `SourceIncompatible`, `StorageClassMismatch`,
-`TargetTooSmall`, `SourceInUse`, `ClonePending` (claims created, waiting to
-bind; a `WaitForFirstConsumer` class binds once a pod is scheduled), `Cloned`
-and `ClaimsExist`. Once a claim exists the source is no longer checked.
+`TargetTooSmall`, `StorageClassNotFound`, `SourceVolumeNotFound`,
+`CloningUnsupported`, `ZoneMismatch`, `SourceInUse`, `ClonePending` (claims
+created, waiting to bind; a `WaitForFirstConsumer` class binds once a pod is
+scheduled), `CloneProvisioningFailed` (a claim is Pending and the driver
+reported `ProvisioningFailed` on it; the condition carries the message, for
+example a driver without clone support or a clone in another zone than the
+source), `Cloned` and `ClaimsExist`. Once a claim exists the source is no
+longer checked, and a failed claim is reported but never replaced.
 
 Only the data claim is cloned. KES, VRF and opcert material is mounted from
 Secrets and memory-backed volumes, never stored on the data volume, so a clone
@@ -784,10 +796,13 @@ carries no signing credentials and does not make a node a block producer.
 Cloned data from a source that never finished its own Mithril bootstrap
 resumes it.
 
-The operator cannot see whether a driver supports cloning or whether the clone
-can be placed in the source's zone. An unsupported or mis-placed clone leaves
-the claim Pending; the cause is in the claim's events. The operator needs
-`create` on `persistentvolumeclaims`; the Helm chart's RBAC must grant it.
+Whether a CSI driver implements cloning, and the exact zone its clone lands
+in, are known only to the driver: the operator reports them through
+`CloneProvisioningFailed` once the driver fails, and the claim stays Pending
+until the cause is fixed. The operator needs
+`create` on `persistentvolumeclaims`, `get` on `persistentvolumes` and
+`storageclasses`, and `get` and `list` on `events`; the Helm chart's RBAC must
+grant them.
 
 ### Data volume permissions
 

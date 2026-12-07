@@ -17,10 +17,12 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	dingov1alpha1 "github.com/blinklabs-io/dingo-operator/api/v1alpha1"
 	"github.com/blinklabs-io/dingo-operator/internal/resources"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -57,6 +59,7 @@ func (r *DingoNodeReconciler) reconcileDataClone(
 		source  *corev1.PersistentVolumeClaim
 		refusal *cloneRefusal
 		pending int
+		failure string
 		cloned  int
 		kept    int
 		allowed int32
@@ -77,6 +80,9 @@ func (r *DingoNodeReconciler) reconcileDataClone(
 				cloned++
 			default:
 				pending++
+				if failure == "" {
+					failure = r.cloneProvisioningFailure(ctx, existing)
+				}
 			}
 			continue
 		}
@@ -111,6 +117,10 @@ func (r *DingoNodeReconciler) reconcileDataClone(
 		condition.Status = metav1.ConditionFalse
 		condition.Reason = refusal.reason
 		condition.Message = refusal.message
+	case failure != "":
+		condition.Status = metav1.ConditionFalse
+		condition.Reason = "CloneProvisioningFailed"
+		condition.Message = failure
 	case pending > 0:
 		condition.Status = metav1.ConditionFalse
 		condition.Reason = "ClonePending"
@@ -147,6 +157,9 @@ func (r *DingoNodeReconciler) checkCloneSource(
 	target := resources.CloneDataClaim(dn, opts, 0, source)
 	if refusal := compareCloneSource(dn, source, target); refusal != nil {
 		return nil, refusal, nil
+	}
+	if refusal, err := checkCloneStorage(ctx, reader, dn, source); refusal != nil || err != nil {
+		return nil, refusal, err
 	}
 	pods := &corev1.PodList{}
 	if err := reader.List(ctx, pods, client.InNamespace(dn.Namespace)); err != nil {
@@ -220,4 +233,132 @@ func compareCloneSource(
 		)}
 	}
 	return nil
+}
+
+// checkCloneStorage refuses a source whose volume cannot be cloned or cannot be
+// cloned where this node runs. PVC cloning is a CSI feature: a provisioner
+// that is not a CSI driver, such as rancher local-path, ignores the dataSource
+// and binds an empty volume, which the node would then fill by a full resync.
+// A source volume that a CSI driver made, through the driver its storage class
+// names, is the evidence the operator can read; whether that driver implements
+// cloning is only visible as a provisioning failure on the new claim, which
+// cloneProvisioningFailure reports.
+func checkCloneStorage(
+	ctx context.Context,
+	reader client.Reader,
+	dn *dingov1alpha1.DingoNode,
+	source *corev1.PersistentVolumeClaim,
+) (*cloneRefusal, error) {
+	name := source.Name
+	class := &storagev1.StorageClass{}
+	err := reader.Get(ctx, client.ObjectKey{Name: *source.Spec.StorageClassName}, class)
+	if apierrors.IsNotFound(err) {
+		return &cloneRefusal{"StorageClassNotFound", fmt.Sprintf(
+			"storage class %q of clone source claim %s not found",
+			*source.Spec.StorageClassName, name,
+		)}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read storage class %s: %w", *source.Spec.StorageClassName, err)
+	}
+	volume := &corev1.PersistentVolume{}
+	err = reader.Get(ctx, client.ObjectKey{Name: source.Spec.VolumeName}, volume)
+	if apierrors.IsNotFound(err) {
+		return &cloneRefusal{"SourceVolumeNotFound", fmt.Sprintf(
+			"volume %q of clone source claim %s not found",
+			source.Spec.VolumeName, name,
+		)}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read source volume %s: %w", source.Spec.VolumeName, err)
+	}
+	if volume.Spec.CSI == nil || volume.Spec.CSI.Driver != class.Provisioner {
+		return &cloneRefusal{"CloningUnsupported", fmt.Sprintf(
+			"storage class %q provisions with %q and clone source claim %s is "+
+				"not a volume of that CSI driver; volume cloning needs a CSI "+
+				"driver that supports it, and any other provisioner would bind "+
+				"an empty volume", class.Name, class.Provisioner, name,
+		)}, nil
+	}
+	if !nodeSelectorReachesVolume(dn.Spec.NodeSelector, volume) {
+		return &cloneRefusal{"ZoneMismatch", fmt.Sprintf(
+			"persistence.cloneFrom volume %s of claim %s is only reachable from "+
+				"nodes its node affinity selects, and spec.nodeSelector excludes "+
+				"them; a clone must be created in the source's zone",
+			volume.Name, name,
+		)}, nil
+	}
+	return nil, nil
+}
+
+// nodeSelectorReachesVolume reports whether a node matching selector can also
+// match one of the volume's required node affinity terms, judged by the In
+// requirements that name a label the selector fixes. Anything else is left to
+// the scheduler and the driver.
+func nodeSelectorReachesVolume(
+	selector map[string]string, volume *corev1.PersistentVolume,
+) bool {
+	affinity := volume.Spec.NodeAffinity
+	if len(selector) == 0 || affinity == nil || affinity.Required == nil ||
+		len(affinity.Required.NodeSelectorTerms) == 0 {
+		return true
+	}
+	for _, term := range affinity.Required.NodeSelectorTerms {
+		excluded := false
+		for _, req := range term.MatchExpressions {
+			want, fixed := selector[req.Key]
+			if fixed && req.Operator == corev1.NodeSelectorOpIn &&
+				!slices.Contains(req.Values, want) {
+				excluded = true
+				break
+			}
+		}
+		if !excluded {
+			return true
+		}
+	}
+	return false
+}
+
+// cloneProvisioningFailure returns the message of the newest ProvisioningFailed
+// event of a cloned claim that has not bound, or "". A driver that cannot clone
+// the source, or cannot place the clone in the source's zone, fails here and
+// the claim stays Pending until the cause is fixed; the operator never replaces
+// the claim. The event read is best effort: an error leaves the condition at
+// ClonePending.
+func (r *DingoNodeReconciler) cloneProvisioningFailure(
+	ctx context.Context, claim *corev1.PersistentVolumeClaim,
+) string {
+	events := &corev1.EventList{}
+	if err := r.uncachedReader().List(ctx, events, client.InNamespace(claim.Namespace)); err != nil {
+		return ""
+	}
+	var (
+		newest *corev1.Event
+		at     metav1.Time
+	)
+	for i := range events.Items {
+		e := &events.Items[i]
+		ref := e.InvolvedObject
+		if e.Reason != "ProvisioningFailed" || ref.Kind != "PersistentVolumeClaim" ||
+			ref.Name != claim.Name ||
+			(ref.UID != "" && claim.UID != "" && ref.UID != claim.UID) {
+			continue
+		}
+		when := e.LastTimestamp
+		if when.IsZero() {
+			when = metav1.NewTime(e.EventTime.Time)
+		}
+		if when.IsZero() {
+			when = e.CreationTimestamp
+		}
+		if newest == nil || at.Before(&when) {
+			newest, at = e, when
+		}
+	}
+	if newest == nil {
+		return ""
+	}
+	return fmt.Sprintf("cloned data claim %s cannot be provisioned: %s",
+		claim.Name, newest.Message)
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -87,6 +88,45 @@ func cloneReconciler(objs ...client.Object) (*DingoNodeReconciler, client.Client
 	return reconcilerFor(c), c
 }
 
+const cloneDriver = "csi.example.com"
+
+func cloneClass() *storagev1.StorageClass {
+	return &storagev1.StorageClass{
+		ObjectMeta:  metav1.ObjectMeta{Name: "fast"},
+		Provisioner: cloneDriver,
+	}
+}
+
+func cloneVolume() *corev1.PersistentVolume {
+	return &corev1.PersistentVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: "source-volume"},
+		Spec: corev1.PersistentVolumeSpec{
+			PersistentVolumeSource: corev1.PersistentVolumeSource{
+				CSI: &corev1.CSIPersistentVolumeSource{
+					Driver: cloneDriver, VolumeHandle: "vol-1",
+				},
+			},
+			NodeAffinity: &corev1.VolumeNodeAffinity{
+				Required: &corev1.NodeSelector{
+					NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+						MatchExpressions: []corev1.NodeSelectorRequirement{{
+							Key:      "topology.kubernetes.io/zone",
+							Operator: corev1.NodeSelectorOpIn,
+							Values:   []string{"zone-a"},
+						}},
+					}},
+				},
+			},
+		},
+	}
+}
+
+// cloneStack is the source's storage class and volume, as a CSI driver that
+// provisioned it leaves them.
+func cloneStack() []client.Object {
+	return []client.Object{cloneClass(), cloneVolume()}
+}
+
 func cloneOpts(replicas int32) resources.RenderOptions {
 	return resources.RenderOptions{Replicas: replicas}
 }
@@ -108,7 +148,7 @@ func getClaim(
 func TestDataCloneUnsetChangesNothing(t *testing.T) {
 	t.Parallel()
 	dn := storageNode()
-	r, c := cloneReconciler(cloneSource("nodes"))
+	r, c := cloneReconciler(append(cloneStack(), cloneSource("nodes"))...)
 
 	replicas, err := r.reconcileDataClone(context.Background(), dn, cloneOpts(2))
 
@@ -125,7 +165,7 @@ func TestDataCloneRendersDataSourceAndIsIdempotent(t *testing.T) {
 	ctx := context.Background()
 	dn := cloneNode(2)
 	src := cloneSource("nodes")
-	r, c := cloneReconciler(src)
+	r, c := cloneReconciler(append(cloneStack(), src)...)
 
 	for range 2 {
 		replicas, err := r.reconcileDataClone(ctx, dn, cloneOpts(2))
@@ -232,7 +272,7 @@ func TestDataCloneRefusesUnusableSource(t *testing.T) {
 			if tc.src != nil {
 				tc.src(src)
 			}
-			objs := []client.Object{src}
+			objs := append(cloneStack(), src)
 			if tc.extra != nil {
 				objs = append(objs, tc.extra()...)
 			}
@@ -268,7 +308,7 @@ func TestDataCloneIgnoresFinishedPodsOfSource(t *testing.T) {
 		}}},
 		Status: corev1.PodStatus{Phase: corev1.PodSucceeded},
 	}
-	r, c := cloneReconciler(cloneSource("nodes"), done)
+	r, c := cloneReconciler(append(cloneStack(), cloneSource("nodes"), done)...)
 
 	replicas, err := r.reconcileDataClone(context.Background(), cloneNode(1), cloneOpts(1))
 
@@ -284,7 +324,7 @@ func TestDataCloneNeverOverwritesExistingTarget(t *testing.T) {
 	dn := cloneNode(2)
 	existing := storageClaim("dingo-data-relay-0", "60Gi", "60Gi")
 	src := cloneSource("nodes")
-	r, c := cloneReconciler(existing, src)
+	r, c := cloneReconciler(append(cloneStack(), existing, src)...)
 
 	replicas, err := r.reconcileDataClone(ctx, dn, cloneOpts(2))
 
@@ -315,7 +355,7 @@ func TestDataCloneDoesNotRecheckSourceOnceTargetExists(t *testing.T) {
 	ctx := context.Background()
 	dn := cloneNode(1)
 	src := cloneSource("nodes")
-	r, c := cloneReconciler(src)
+	r, c := cloneReconciler(append(cloneStack(), src)...)
 	_, err := r.reconcileDataClone(ctx, dn, cloneOpts(1))
 	require.NoError(t, err)
 
@@ -351,7 +391,7 @@ func TestReconcileResourcesHoldsStatefulSetOnRefusedClone(t *testing.T) {
 	dn := cloneNode(2)
 	src := cloneSource("nodes")
 	src.Labels["cardano_network"] = "mainnet"
-	r, c := cloneReconciler(src)
+	r, c := cloneReconciler(append(cloneStack(), src)...)
 
 	require.NoError(t, r.reconcileResources(ctx, dn))
 
@@ -370,7 +410,7 @@ func TestReconcileResourcesBindsStatefulSetToClonedClaims(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	dn := cloneNode(2)
-	r, c := cloneReconciler(cloneSource("nodes"))
+	r, c := cloneReconciler(append(cloneStack(), cloneSource("nodes"))...)
 
 	require.NoError(t, r.reconcileResources(ctx, dn))
 	require.NoError(t, r.reconcileResources(ctx, dn))
@@ -387,4 +427,141 @@ func TestReconcileResourcesBindsStatefulSetToClonedClaims(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, cloneSourceName, got.Spec.DataSource.Name)
 	}
+}
+
+func TestDataCloneRefusesUnsupportedStorage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		reason string
+		dn     func(*dingov1alpha1.DingoNode)
+		class  func(*storagev1.StorageClass)
+		volume func(*corev1.PersistentVolume)
+		drop   string
+	}{
+		{name: "provisioner is not a CSI driver", reason: "CloningUnsupported",
+			volume: func(pv *corev1.PersistentVolume) {
+				// What rancher local-path leaves behind: a host path volume.
+				pv.Spec.PersistentVolumeSource = corev1.PersistentVolumeSource{
+					HostPath: &corev1.HostPathVolumeSource{Path: "/opt/local-path"},
+				}
+			}},
+		{name: "volume made by another driver", reason: "CloningUnsupported",
+			class: func(sc *storagev1.StorageClass) { sc.Provisioner = "rancher.io/local-path" }},
+		{name: "storage class gone", reason: "StorageClassNotFound", drop: "class"},
+		{name: "source volume gone", reason: "SourceVolumeNotFound", drop: "volume"},
+		{name: "node selector excludes the source zone", reason: "ZoneMismatch",
+			dn: func(d *dingov1alpha1.DingoNode) {
+				d.Spec.NodeSelector = map[string]string{"topology.kubernetes.io/zone": "zone-b"}
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dn := cloneNode(2)
+			if tc.dn != nil {
+				tc.dn(dn)
+			}
+			sc, pv := cloneClass(), cloneVolume()
+			if tc.class != nil {
+				tc.class(sc)
+			}
+			if tc.volume != nil {
+				tc.volume(pv)
+			}
+			objs := []client.Object{cloneSource("nodes")}
+			if tc.drop != "class" {
+				objs = append(objs, sc)
+			}
+			if tc.drop != "volume" {
+				objs = append(objs, pv)
+			}
+			r, c := cloneReconciler(objs...)
+
+			replicas, err := r.reconcileDataClone(context.Background(), dn, cloneOpts(2))
+
+			require.NoError(t, err)
+			assert.Zero(t, replicas, "no pod may start on an empty claim")
+			for _, name := range []string{"dingo-data-relay-0", "dingo-data-relay-1"} {
+				_, ok := getClaim(t, c, name)
+				assert.False(t, ok, "%s must not be created", name)
+			}
+			cond := meta.FindStatusCondition(dn.Status.Conditions, condDataClone)
+			require.NotNil(t, cond)
+			assert.Equal(t, metav1.ConditionFalse, cond.Status)
+			assert.Equal(t, tc.reason, cond.Reason)
+			assert.NotEmpty(t, cond.Message)
+		})
+	}
+}
+
+func TestDataCloneAcceptsNodeSelectorInSourceZone(t *testing.T) {
+	t.Parallel()
+	dn := cloneNode(1)
+	dn.Spec.NodeSelector = map[string]string{
+		"topology.kubernetes.io/zone": "zone-a", "disk": "ssd",
+	}
+	r, c := cloneReconciler(append(cloneStack(), cloneSource("nodes"))...)
+
+	replicas, err := r.reconcileDataClone(context.Background(), dn, cloneOpts(1))
+
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), replicas)
+	_, ok := getClaim(t, c, "dingo-data-relay-0")
+	assert.True(t, ok)
+}
+
+func provisioningEvent(claim, reason, message string) *corev1.Event {
+	return &corev1.Event{
+		ObjectMeta: metav1.ObjectMeta{Name: claim + "." + reason, Namespace: "nodes"},
+		InvolvedObject: corev1.ObjectReference{
+			Kind: "PersistentVolumeClaim", Name: claim, Namespace: "nodes",
+		},
+		Reason: reason, Message: message, Type: corev1.EventTypeWarning,
+	}
+}
+
+func TestDataClonePendingClaimReportsProvisioningFailure(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dn := cloneNode(2)
+	r, c := cloneReconciler(append(cloneStack(), cloneSource("nodes"))...)
+	_, err := r.reconcileDataClone(ctx, dn, cloneOpts(2))
+	require.NoError(t, err)
+	cond := meta.FindStatusCondition(dn.Status.Conditions, condDataClone)
+	require.NotNil(t, cond)
+	require.Equal(t, "ClonePending", cond.Reason)
+
+	// Another claim's failure and an unrelated event on this one say nothing.
+	require.NoError(t, c.Create(ctx, provisioningEvent("other", "ProvisioningFailed", "unrelated")))
+	require.NoError(t, c.Create(ctx, provisioningEvent("dingo-data-relay-1", "Provisioning", "started")))
+	replicas, err := r.reconcileDataClone(ctx, dn, cloneOpts(2))
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), replicas)
+	cond = meta.FindStatusCondition(dn.Status.Conditions, condDataClone)
+	assert.Equal(t, "ClonePending", cond.Reason)
+
+	require.NoError(t, c.Create(ctx, provisioningEvent("dingo-data-relay-1",
+		"ProvisioningFailed", "source and clone must be in the same zone")))
+	replicas, err = r.reconcileDataClone(ctx, dn, cloneOpts(2))
+
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), replicas, "the claim exists and is never replaced")
+	cond = meta.FindStatusCondition(dn.Status.Conditions, condDataClone)
+	require.NotNil(t, cond)
+	assert.Equal(t, metav1.ConditionFalse, cond.Status)
+	assert.Equal(t, "CloneProvisioningFailed", cond.Reason)
+	assert.Contains(t, cond.Message, "dingo-data-relay-1")
+	assert.Contains(t, cond.Message, "source and clone must be in the same zone")
+
+	// Once the claim binds the old failure no longer counts.
+	for _, name := range []string{"dingo-data-relay-0", "dingo-data-relay-1"} {
+		got, _ := getClaim(t, c, name)
+		got.Status.Phase = corev1.ClaimBound
+		require.NoError(t, c.Status().Update(ctx, got))
+	}
+	_, err = r.reconcileDataClone(ctx, dn, cloneOpts(2))
+	require.NoError(t, err)
+	cond = meta.FindStatusCondition(dn.Status.Conditions, condDataClone)
+	assert.Equal(t, metav1.ConditionTrue, cond.Status)
+	assert.Equal(t, "Cloned", cond.Reason)
 }

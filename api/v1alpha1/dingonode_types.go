@@ -184,8 +184,9 @@ type VolumeCloneSource struct {
 	// ClaimName of the source data claim in the DingoNode's namespace. It must
 	// be Bound, carry the same cardano_network and dingo.blinklabs.io/
 	// storage-mode labels as this node's data claims, use the storage class of
-	// the new claim, have a capacity no larger than persistence.size, and not be
-	// mounted by a running pod: stop the node that uses it first.
+	// the new claim, have a capacity no larger than persistence.size, be a volume
+	// of the CSI driver that class names, be reachable under spec.nodeSelector,
+	// and not be mounted by a running pod: stop the node that uses it first.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
