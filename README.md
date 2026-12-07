@@ -791,7 +791,9 @@ scheduled), `CloneProvisioningFailed` (a claim is Pending and the driver
 reported `ProvisioningFailed` on it; the condition carries the message, for
 example a driver without clone support or a clone in another zone than the
 source), `CloneLost` (a cloned claim is `Lost`: its volume was deleted after it
-bound; the claim is not replaced), `Cloned` and `ClaimsExist`. Once a claim exists the source is no
+bound; the claim is not replaced), `NoReplicas` (status `Unknown`: with
+`spec.replicas: 0` no claim is missing and the source is not checked), `Cloned`
+and `ClaimsExist`. Once a claim exists the source is no
 longer checked, and a failed claim is reported but never replaced.
 
 Only the data claim is cloned. KES, VRF and opcert material is mounted from

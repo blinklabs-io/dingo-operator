@@ -153,6 +153,11 @@ func (r *DingoNodeReconciler) reconcileDataClone(
 		condition.Message = fmt.Sprintf(
 			"waiting for %d cloned data claim(s) to bind", pending,
 		)
+	case opts.Replicas == 0:
+		condition.Status = metav1.ConditionUnknown
+		condition.Reason = "NoReplicas"
+		condition.Message = "no replicas run, so no data claim is missing " +
+			"and the clone source is not checked"
 	case cloned == 0 && kept > 0:
 		condition.Reason = "ClaimsExist"
 		condition.Message = "data claims already exist; none cloned"

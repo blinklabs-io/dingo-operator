@@ -745,3 +745,24 @@ func TestDataCloneReportsLostClonedClaim(t *testing.T) {
 	assert.Equal(t, "CloneLost", cond.Reason)
 	assert.Contains(t, cond.Message, "dingo-data-relay-0")
 }
+
+// With no replicas no claim is missing, so the source is never checked and
+// nothing is cloned; the condition must not claim a clone succeeded.
+func TestDataCloneZeroReplicasReportsNotChecked(t *testing.T) {
+	t.Parallel()
+	dn := cloneNode(0)
+	r, _ := cloneReconciler()
+
+	replicas, err := r.reconcileDataClone(
+		context.Background(),
+		dn,
+		cloneOpts(0),
+	)
+
+	require.NoError(t, err)
+	assert.Zero(t, replicas)
+	cond := meta.FindStatusCondition(dn.Status.Conditions, condDataClone)
+	require.NotNil(t, cond)
+	assert.Equal(t, metav1.ConditionUnknown, cond.Status)
+	assert.Equal(t, "NoReplicas", cond.Reason)
+}
