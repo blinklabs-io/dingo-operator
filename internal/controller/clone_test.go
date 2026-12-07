@@ -714,3 +714,34 @@ func TestDataCloneRefusesOwnDataClaim(t *testing.T) {
 		})
 	}
 }
+
+// A cloned claim whose volume is gone is not waiting to bind: it never will.
+func TestDataCloneReportsLostClonedClaim(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dn := cloneNode(1)
+	r, c := cloneReconciler(append(cloneStack(), cloneSource("nodes"))...)
+	_, err := r.reconcileDataClone(ctx, dn, cloneOpts(1))
+	require.NoError(t, err)
+	got, ok := getClaim(t, c, "dingo-data-relay-0")
+	require.True(t, ok)
+	got.Status.Phase = corev1.ClaimLost
+	require.NoError(t, c.Status().Update(ctx, got))
+
+	replicas, err := r.reconcileDataClone(ctx, dn, cloneOpts(1))
+
+	require.NoError(t, err)
+	assert.Equal(
+		t,
+		int32(1),
+		replicas,
+		"the claim exists and is never replaced",
+	)
+	_, ok = getClaim(t, c, "dingo-data-relay-0")
+	assert.True(t, ok, "a lost claim is reported, not deleted")
+	cond := meta.FindStatusCondition(dn.Status.Conditions, condDataClone)
+	require.NotNil(t, cond)
+	assert.Equal(t, metav1.ConditionFalse, cond.Status)
+	assert.Equal(t, "CloneLost", cond.Reason)
+	assert.Contains(t, cond.Message, "dingo-data-relay-0")
+}

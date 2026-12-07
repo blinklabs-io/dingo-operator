@@ -790,7 +790,8 @@ created, waiting to bind; a `WaitForFirstConsumer` class binds once a pod is
 scheduled), `CloneProvisioningFailed` (a claim is Pending and the driver
 reported `ProvisioningFailed` on it; the condition carries the message, for
 example a driver without clone support or a clone in another zone than the
-source), `Cloned` and `ClaimsExist`. Once a claim exists the source is no
+source), `CloneLost` (a cloned claim is `Lost`: its volume was deleted after it
+bound; the claim is not replaced), `Cloned` and `ClaimsExist`. Once a claim exists the source is no
 longer checked, and a failed claim is reported but never replaced.
 
 Only the data claim is cloned. KES, VRF and opcert material is mounted from

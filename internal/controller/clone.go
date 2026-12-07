@@ -60,6 +60,7 @@ func (r *DingoNodeReconciler) reconcileDataClone(
 		refusal *cloneRefusal
 		pending int
 		failure string
+		lost    string
 		cloned  int
 		kept    int
 		allowed int32
@@ -78,6 +79,10 @@ func (r *DingoNodeReconciler) reconcileDataClone(
 				kept++
 			case existing.Status.Phase == corev1.ClaimBound:
 				cloned++
+			case existing.Status.Phase == corev1.ClaimLost:
+				if lost == "" {
+					lost = existing.Name
+				}
 			default:
 				pending++
 				if failure == "" {
@@ -130,6 +135,14 @@ func (r *DingoNodeReconciler) reconcileDataClone(
 		condition.Status = metav1.ConditionFalse
 		condition.Reason = refusal.reason
 		condition.Message = refusal.message
+	case lost != "":
+		condition.Status = metav1.ConditionFalse
+		condition.Reason = "CloneLost"
+		condition.Message = fmt.Sprintf(
+			"cloned data claim %s is Lost: the volume it was bound to no "+
+				"longer exists; the operator never replaces a claim",
+			lost,
+		)
 	case failure != "":
 		condition.Status = metav1.ConditionFalse
 		condition.Reason = "CloneProvisioningFailed"
