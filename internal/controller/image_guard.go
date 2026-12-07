@@ -97,6 +97,11 @@ func recordImageHighWater(
 		!resources.RunsImage(sts, dn) {
 		return
 	}
+	// A mark that does not parse could never be compared, which would end
+	// the guard for the node.
+	if _, err := utilversion.ParseSemantic(declared); err != nil {
+		return
+	}
 	highest := dn.Status.Image.HighestCapabilityVersion
 	cmp, ok := compareCapabilityVersions(declared, highest)
 	if highest == "" || (ok && cmp > 0) ||

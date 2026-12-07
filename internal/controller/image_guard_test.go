@@ -345,3 +345,22 @@ func TestValidateSpecAllowDowngradeFromNeedsCapabilityVersion(t *testing.T) {
 	dn.Spec.Image.AllowDowngradeFrom = "0.90.0"
 	require.NoError(t, validateSpec(dn))
 }
+
+// A version the comparison cannot parse must not become the mark: every later
+// comparison against it would fail, and the guard would never refuse again.
+func TestUnparseableCapabilityVersionIsNotRecorded(t *testing.T) {
+	t.Parallel()
+	f := newImageFixture(t, "0.91.0-01", digestB)
+	f.reconcile()
+	f.ready()
+	assert.Empty(t, f.mark())
+
+	f.setImage(digestImage("0.90.0", digestC))
+	f.reconcile()
+	f.ready()
+	require.Equal(t, "0.90.0", f.mark())
+
+	f.setImage(digestImage("0.85.0", digestA))
+	f.reconcile()
+	f.requireRefused("0.90.0", "0.85.0")
+}
