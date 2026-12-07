@@ -202,9 +202,10 @@ func TestImageChangeAtOrAboveHighWaterIsRolledOut(t *testing.T) {
 	}
 }
 
-// A pod that never became Ready has not shown the volume opens under its
-// image, so the way back to the previous release must stay open.
-func TestFailedRolloutDoesNotRaiseHighWaterMark(t *testing.T) {
+// An image may migrate the data volume and then fail before it is Ready, so
+// the mark rises as soon as its template is applied, and the way back to the
+// previous release needs allowDowngradeFrom.
+func TestFailedRolloutRaisesHighWaterMark(t *testing.T) {
 	t.Parallel()
 	f := newImageFixture(t, "0.85.0", digestA)
 	f.reconcile()
@@ -215,13 +216,20 @@ func TestFailedRolloutDoesNotRaiseHighWaterMark(t *testing.T) {
 	f.reconcile()
 	f.rolling()
 	require.Equal(t, "ghcr.io/blinklabs-io/dingo@"+digestB, f.stsImage())
-	assert.Equal(t, "0.85.0", f.mark())
+	f.reconcile()
+	assert.Equal(t, "0.90.0", f.mark(), "applied, never Ready")
 
 	f.setImage(digestImage("0.85.0", digestA))
 	f.reconcile()
+	f.requireRefused("0.90.0", "0.85.0")
+	assert.Equal(t, "ghcr.io/blinklabs-io/dingo@"+digestB, f.stsImage())
 
-	assert.Equal(t, "ghcr.io/blinklabs-io/dingo@"+digestA, f.stsImage())
+	allowed := digestImage("0.85.0", digestA)
+	allowed.AllowDowngradeFrom = "0.90.0"
+	f.setImage(allowed)
+	f.reconcile()
 	f.requireNotRefused()
+	assert.Equal(t, "ghcr.io/blinklabs-io/dingo@"+digestA, f.stsImage())
 	f.ready()
 	assert.Equal(t, "0.85.0", f.mark())
 }

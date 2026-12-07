@@ -200,22 +200,22 @@ Dingo migrates its metadata schema forward when it opens a volume an earlier
 release wrote, and the migration has no reverse. The schema version is internal
 to Dingo, so the operator tracks the release instead:
 `status.image.highestCapabilityVersion` is the highest
-`spec.image.capabilityVersion` whose image has been Ready on the data volume.
-It is in status, so it survives an operator restart.
+`spec.image.capabilityVersion` whose pod template has been applied to the
+data volume's StatefulSet. It is in status, so it survives an operator restart.
 
 - The operator records on the StatefulSet, in the
   `dingo.blinklabs.io/capability-version` annotation, the `capabilityVersion`
   each pod template it applies was rendered for. The annotation is object
   metadata, so writing it rolls no pod, and a held template keeps the
   annotation of the template it holds.
-- The mark is set from that annotation when the StatefulSet is Ready (rollout
-  complete), at the start of each reconcile and again after resources are
-  applied. Reading it from the StatefulSet rather than the spec means a spec
-  edited, or a status write not yet visible, between a rollout becoming Ready
-  and the next reconcile still counts the Ready version. A rollout that never
-  becomes Ready does not set it, so a release that migrates the schema and
-  then fails readiness leaves the mark where it was; the operator cannot see
-  that migration. A StatefulSet written before the annotation existed is
+- The mark is raised from that annotation as soon as a template above it is
+  applied, at the start of each reconcile and again after resources are
+  applied, whether or not the rollout becomes Ready: a release can migrate the
+  schema and then fail readiness, and the operator cannot see that migration.
+  Going back after such a rollout needs `spec.image.allowDowngradeFrom`.
+  Reading it from the StatefulSet rather than the spec means a spec edited, or
+  a status write not yet visible, before the next reconcile still counts the
+  applied version. A StatefulSet written before the annotation existed is
   judged by the spec until its next template write: it counts only while its
   Dingo container uses the image the spec renders.
 - While `spec.image.capabilityVersion` is lower than the mark, or does not
@@ -245,8 +245,8 @@ It is in status, so it survives an operator restart.
   the mark.
 - The mark belongs to the `DingoNode`, not the volume. A `DingoNode` deleted
   and recreated over a retained claim starts without one; the first
-  digest-pinned image with a parseable `capabilityVersion` to be Ready on it
-  sets the mark.
+  digest-pinned image with a parseable `capabilityVersion` applied to it sets
+  the mark.
 
 ## OpCert rotation state machine (block producers)
 

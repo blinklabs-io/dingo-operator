@@ -199,13 +199,13 @@ func (r *DingoNodeReconciler) recordLiveImage(
 		resources.RunsImage(sts, dn), nil
 }
 
-// recordImageHighWater sets status.image.highestCapabilityVersion once the
-// StatefulSet is Ready, and a rollout that is not Ready has not shown the
-// volume opens under its image, so it changes nothing. The version is the one
-// the StatefulSet records for its live template, not the spec's, which may
-// have moved on. A template rendered at a version below the mark passed the
-// guard only through allowDowngradeFrom, so once Ready it lowers the mark,
-// which ends the allowance.
+// recordImageHighWater keeps status.image.highestCapabilityVersion in step
+// with the StatefulSet. An image may migrate the data volume and then fail
+// before it is Ready, so a template above the mark raises it as soon as it is
+// applied. The version is the one the StatefulSet records for its live
+// template, not the spec's, which may have moved on. A template rendered at a
+// version below the mark passed the guard only through allowDowngradeFrom, so
+// it lowers the mark, which ends the allowance, only once it is Ready.
 //
 // A StatefulSet written before that record existed is judged by the spec: it
 // counts only while the template runs the image the spec renders, and lowers
@@ -215,9 +215,6 @@ func recordImageHighWater(
 	sts *appsv1.StatefulSet,
 	ready bool,
 ) {
-	if !ready {
-		return
-	}
 	highest := dn.Status.Image.HighestCapabilityVersion
 	if live, ok := sts.Annotations[resources.CapabilityVersionAnnotation]; ok {
 		// A mark that does not parse could never be compared, which would
@@ -225,8 +222,8 @@ func recordImageHighWater(
 		if _, err := utilversion.ParseSemantic(live); err != nil {
 			return
 		}
-		if order, ok := compareCapabilityVersions(live, highest); highest == "" ||
-			ok && order != 0 {
+		order, ok := compareCapabilityVersions(live, highest)
+		if highest == "" || ok && order > 0 || ready && ok && order < 0 {
 			dn.Status.Image.HighestCapabilityVersion = live
 		}
 		return
@@ -240,7 +237,7 @@ func recordImageHighWater(
 	}
 	order, ok := compareCapabilityVersions(declared, highest)
 	if highest == "" || (ok && order > 0) ||
-		(ok && order < 0 && checkImageDowngrade(dn) == nil) {
+		(ready && ok && order < 0 && checkImageDowngrade(dn) == nil) {
 		dn.Status.Image.HighestCapabilityVersion = declared
 	}
 }

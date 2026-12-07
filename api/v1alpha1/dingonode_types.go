@@ -1114,13 +1114,13 @@ type DingoNodeStatus struct {
 // data volume. It lives in status so it survives an operator restart.
 type ImageStatus struct {
 	// HighestCapabilityVersion is the highest spec.image.capabilityVersion
-	// whose image has been Ready on the data volume, or the lower one a
-	// downgrade spec.image.allowDowngradeFrom accepted once that is Ready. A
-	// rollout that has not become Ready does not change it. Dingo's schema
-	// migration cannot be reversed, so spec.image is refused while its
-	// capabilityVersion is lower than this value, unless
+	// whose pod template has been applied to the data volume, Ready or not,
+	// since an image may migrate the volume and then fail; or the lower one a
+	// downgrade spec.image.allowDowngradeFrom accepted once that is Ready.
+	// Dingo's schema migration cannot be reversed, so spec.image is refused
+	// while its capabilityVersion is lower than this value, unless
 	// spec.image.allowDowngradeFrom names it. Unset until a digest-pinned image
-	// with a capabilityVersion has been Ready.
+	// with a capabilityVersion has been applied.
 	// +optional
 	HighestCapabilityVersion string `json:"highestCapabilityVersion,omitempty"`
 }
