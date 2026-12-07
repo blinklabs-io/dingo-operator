@@ -348,15 +348,19 @@ operators.
   behavior while the digest and tag remain unchanged and no capability version
   was previously declared; add `capabilityVersion` before changing either value.
   Once declared, it must remain set while the image is digest-pinned.
-  The operator records the highest declared version that was Ready on the
-  data volume in `status.image.highestCapabilityVersion` and refuses an image
-  whose `capabilityVersion` is lower (`Degraded` and `Ready=False`, reason
-  `ImageDowngradeRefused`; the running pod is left alone), because Dingo's
-  database migration cannot be reversed. After restoring an older volume, or
-  when the schema is known to be compatible, set
-  `spec.image.allowDowngradeFrom` to the version the message names; it stops
-  applying once the node is Ready on the lower image, and should then be
-  removed. Images without a `capabilityVersion` are not checked.
+  The operator records the version Ready on the data volume in
+  `status.image.highestCapabilityVersion`: the highest declared version, or
+  the lower one an allowed downgrade rolled out. It refuses an image whose
+  `capabilityVersion` is lower, or does not parse as a semantic version
+  (`Degraded` and `Ready=False`, reason `ImageDowngradeRefused`), because
+  Dingo's database migration cannot be reversed. The StatefulSet keeps its pod
+  template; it is still scaled to zero when duplicate-forger fencing, below,
+  requires it. After restoring an older volume, or when the schema is known to
+  be compatible, set `spec.image.allowDowngradeFrom` to the version the message
+  names. It applies while the recorded version equals it, so further lower
+  images are accepted until the node is Ready on one; the recorded version
+  then drops to that image's, and the field should be removed. Images without
+  a `capabilityVersion` are not checked.
 
 Only one block producer may forge per pool on a network. When two DingoNodes on
 the same network share a pool ID (any namespace, hex or bech32), or share a keys

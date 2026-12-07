@@ -132,12 +132,16 @@ the regenerated files (`config/crd/bases/*.yaml`, `config/rbac/role.yaml`,
   preserved unchanged.
 - Dingo's schema migration is one-way, so `checkImageDowngrade`
   (`internal/controller/image_guard.go`) refuses a `capabilityVersion` lower
-  than `status.image.highestCapabilityVersion` (reason `ImageDowngradeRefused`).
-  The mark is raised only in `reconcileStatus`, when the StatefulSet is Ready on
-  the spec's image; `spec.image.allowDowngradeFrom` equal to the mark permits
-  one downgrade and the mark drops with it. The check stays out of
-  `validateSpec`, which also judges other nodes when fencing a forger. Images
-  without a `capabilityVersion` are exempt. The chart's copy of the CRD in
+  than `status.image.highestCapabilityVersion`, or one that does not parse
+  while the mark is set (reason `ImageDowngradeRefused`). The mark follows the
+  `dingo.blinklabs.io/capability-version` annotation that `upsertStatefulSet`
+  writes on the StatefulSet with each applied template, read when the
+  StatefulSet is Ready, before the check (`recordLiveImage`) and in
+  `reconcileStatus`. `spec.image.allowDowngradeFrom` equal to the mark accepts
+  lower images until one is Ready, and the mark drops to it. The check runs
+  after `forgerHeld` and stays out of `validateSpec`, which other nodes'
+  fencing reads, so a refused producer still fences itself. Images without a
+  `capabilityVersion` are exempt. The chart's copy of the CRD in
   `helm-charts` needs a sync for the new fields.
 - Cold keys never enter the cluster. The operator issues opcerts by sending
   the signable to a pluggable cold-signer (Bursa); it generates KES/VRF keys
