@@ -766,3 +766,101 @@ func TestDataCloneZeroReplicasReportsNotChecked(t *testing.T) {
 	assert.Equal(t, metav1.ConditionUnknown, cond.Status)
 	assert.Equal(t, "NoReplicas", cond.Reason)
 }
+
+func TestNodeSelectorReachesVolume(t *testing.T) {
+	t.Parallel()
+	const zone = "topology.kubernetes.io/zone"
+	req := func(
+		key string, op corev1.NodeSelectorOperator, values ...string,
+	) corev1.NodeSelectorRequirement {
+		return corev1.NodeSelectorRequirement{
+			Key: key, Operator: op, Values: values,
+		}
+	}
+	term := func(
+		reqs ...corev1.NodeSelectorRequirement,
+	) corev1.NodeSelectorTerm {
+		return corev1.NodeSelectorTerm{MatchExpressions: reqs}
+	}
+	selector := map[string]string{zone: "zone-a"}
+	for _, tc := range []struct {
+		name  string
+		terms []corev1.NodeSelectorTerm
+		want  bool
+	}{
+		{
+			name:  "In names the zone",
+			terms: []corev1.NodeSelectorTerm{term(req(zone, "In", "zone-a"))},
+			want:  true,
+		},
+		{
+			name:  "In names another zone",
+			terms: []corev1.NodeSelectorTerm{term(req(zone, "In", "zone-b"))},
+		},
+		{
+			name:  "NotIn names the zone",
+			terms: []corev1.NodeSelectorTerm{term(req(zone, "NotIn", "zone-a"))},
+		},
+		{
+			name: "NotIn names another zone",
+			terms: []corev1.NodeSelectorTerm{
+				term(req(zone, "NotIn", "zone-b")),
+			},
+			want: true,
+		},
+		{
+			name:  "Exists on the fixed key",
+			terms: []corev1.NodeSelectorTerm{term(req(zone, "Exists"))},
+			want:  true,
+		},
+		{
+			name:  "DoesNotExist on the fixed key",
+			terms: []corev1.NodeSelectorTerm{term(req(zone, "DoesNotExist"))},
+		},
+		{
+			name: "DoesNotExist on a key left free",
+			terms: []corev1.NodeSelectorTerm{
+				term(req("disk", "DoesNotExist")),
+			},
+			want: true,
+		},
+		{
+			name:  "In on a key left free",
+			terms: []corev1.NodeSelectorTerm{term(req("disk", "In", "ssd"))},
+			want:  true,
+		},
+		{
+			name:  "Gt is left to the scheduler",
+			terms: []corev1.NodeSelectorTerm{term(req(zone, "Gt", "1"))},
+			want:  true,
+		},
+		{
+			name: "one of two terms reachable",
+			terms: []corev1.NodeSelectorTerm{
+				term(req(zone, "NotIn", "zone-a")),
+				term(req(zone, "In", "zone-a")),
+			},
+			want: true,
+		},
+		{
+			name: "every term excluded",
+			terms: []corev1.NodeSelectorTerm{
+				term(req(zone, "NotIn", "zone-a")),
+				term(req(zone, "In", "zone-b")),
+			},
+		},
+		{
+			name: "a later requirement of a term excludes it",
+			terms: []corev1.NodeSelectorTerm{term(
+				req(zone, "Exists"), req(zone, "DoesNotExist"),
+			)},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pv := cloneVolume()
+			pv.Spec.NodeAffinity.Required.NodeSelectorTerms = tc.terms
+			assert.Equal(t, tc.want, nodeSelectorReachesVolume(selector, pv))
+		})
+	}
+}

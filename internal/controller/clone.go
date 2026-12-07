@@ -376,9 +376,11 @@ func checkCloneStorage(
 }
 
 // nodeSelectorReachesVolume reports whether a node matching selector can also
-// match one of the volume's required node affinity terms, judged by the In
-// requirements that name a label the selector fixes. Anything else is left to
-// the scheduler and the driver.
+// match one of the volume's required node affinity terms. A requirement on a
+// label the selector fixes is judged by the fixed value: In needs it among the
+// values, NotIn needs it absent from them, Exists holds and DoesNotExist does
+// not. Requirements on other labels, Gt and Lt, and matchFields are left to the
+// scheduler and the driver.
 func nodeSelectorReachesVolume(
 	selector map[string]string, volume *corev1.PersistentVolume,
 ) bool {
@@ -388,17 +390,38 @@ func nodeSelectorReachesVolume(
 		return true
 	}
 	for _, term := range affinity.Required.NodeSelectorTerms {
-		excluded := false
-		for _, req := range term.MatchExpressions {
-			want, fixed := selector[req.Key]
-			if fixed && req.Operator == corev1.NodeSelectorOpIn &&
-				!slices.Contains(req.Values, want) {
-				excluded = true
-				break
-			}
-		}
-		if !excluded {
+		if !selectorExcludesTerm(selector, term) {
 			return true
+		}
+	}
+	return false
+}
+
+// selectorExcludesTerm reports whether a requirement of term fails for every
+// node that carries the labels selector fixes.
+func selectorExcludesTerm(
+	selector map[string]string, term corev1.NodeSelectorTerm,
+) bool {
+	for _, req := range term.MatchExpressions {
+		want, fixed := selector[req.Key]
+		if !fixed {
+			continue
+		}
+		switch req.Operator {
+		case corev1.NodeSelectorOpIn:
+			if !slices.Contains(req.Values, want) {
+				return true
+			}
+		case corev1.NodeSelectorOpNotIn:
+			if slices.Contains(req.Values, want) {
+				return true
+			}
+		case corev1.NodeSelectorOpDoesNotExist:
+			return true
+		case corev1.NodeSelectorOpExists:
+			// A fixed label exists on every selected node.
+		case corev1.NodeSelectorOpGt, corev1.NodeSelectorOpLt:
+			// Numeric bounds are left to the scheduler.
 		}
 	}
 	return false

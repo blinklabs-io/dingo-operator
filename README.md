@@ -767,8 +767,9 @@ The source must be a Bound filesystem claim in the node's namespace and:
   rancher local-path class, the k3s default, for one) ignores a clone source
   and binds an empty volume, so such a source is refused;
 - sit where a pod of this node can reach it: if `spec.nodeSelector` fixes a
-  label that the source volume's node affinity requires with another value, the
-  clone could not be placed in the source's zone and is refused;
+  label that every term of the source volume's node affinity rules out (`In`
+  without the value, `NotIn` with it, or `DoesNotExist`), the clone could not be
+  placed in the source's zone and is refused;
 - not be one of this node's own data claims: the StatefulSet starts its lower
   ordinals first, so the source would be mounted again before its clone is
   taken. Clone a new replica from a claim of another, stopped DingoNode;
