@@ -407,7 +407,7 @@ func TestBuildStatefulSet(t *testing.T) {
 			}
 		}
 		require.NotNil(t, keyInit, "expected key preparation init container")
-		assert.Equal(t, imageRef(dn), keyInit.Image)
+		assert.Equal(t, ImageRef(dn), keyInit.Image)
 		var sourceMounted, destinationWritable bool
 		for _, mount := range keyInit.VolumeMounts {
 			switch mount.Name {
@@ -940,10 +940,10 @@ func TestBuildNetworkPolicy(t *testing.T) {
 
 func TestImageRef(t *testing.T) {
 	dn := relayNode()
-	assert.Equal(t, "ghcr.io/blinklabs-io/dingo:"+DefaultDingoTag, imageRef(dn))
+	assert.Equal(t, "ghcr.io/blinklabs-io/dingo:"+DefaultDingoTag, ImageRef(dn))
 	dn.Spec.Image.Repository = "example/dingo"
 	dn.Spec.Image.Tag = "1.2.3"
-	assert.Equal(t, "example/dingo:1.2.3", imageRef(dn))
+	assert.Equal(t, "example/dingo:1.2.3", ImageRef(dn))
 	dn.Spec.Image.Digest = "sha256:" + strings.Repeat("a", 64)
 	sts := BuildStatefulSet(dn, RenderOptions{Replicas: 1})
 	for _, container := range append(

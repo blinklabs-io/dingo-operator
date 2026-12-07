@@ -1569,6 +1569,23 @@ spec:
               image:
                 description: ImageSpec configures the Dingo container image.
                 properties:
+                  allowDowngradeFrom:
+                    description: |-
+                      AllowDowngradeFrom lets capabilityVersion be lower than
+                      status.image.highestCapabilityVersion, but only while that status value
+                      equals this one. Dingo migrates its database forward when it opens a
+                      volume an earlier release wrote, and the migration has no reverse, so
+                      the operator refuses to roll an image that declares an earlier version
+                      than one already rolled out against the volume. Set this to the
+                      highest version named in the refusal after restoring an older volume,
+                      or when the schema is known to be compatible. Once the node is Ready
+                      on the lower image the status value drops to it and this field no
+                      longer matches anything, so it does not permit a later downgrade;
+                      remove it afterwards. Images without a capabilityVersion are never
+                      refused.
+                    maxLength: 64
+                    pattern: ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$
+                    type: string
                   capabilityVersion:
                     description: |-
                       CapabilityVersion declares the Dingo release contract implemented by a
@@ -2629,6 +2646,20 @@ spec:
                     items:
                       type: string
                     type: array
+                type: object
+              image:
+                description: Image records which Dingo releases have run against the
+                  data volume.
+                properties:
+                  highestCapabilityVersion:
+                    description: |-
+                      HighestCapabilityVersion is the highest spec.image.capabilityVersion
+                      whose image has been Ready on the data volume. A rollout that has not
+                      become Ready does not raise it. Dingo's schema migration cannot be
+                      reversed, so spec.image is refused while its capabilityVersion is lower
+                      than this value, unless spec.image.allowDowngradeFrom names it. Unset
+                      until a digest-pinned image with a capabilityVersion has been Ready.
+                    type: string
                 type: object
               kes:
                 description: KESStatus reports the KES key lifecycle state observed

@@ -125,6 +125,22 @@ type ImageSpec struct {
 	// +kubebuilder:validation:Pattern=`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`
 	// +optional
 	CapabilityVersion string `json:"capabilityVersion,omitempty"`
+	// AllowDowngradeFrom lets capabilityVersion be lower than
+	// status.image.highestCapabilityVersion, but only while that status value
+	// equals this one. Dingo migrates its database forward when it opens a
+	// volume an earlier release wrote, and the migration has no reverse, so
+	// the operator refuses to roll an image that declares an earlier version
+	// than one already rolled out against the volume. Set this to the
+	// highest version named in the refusal after restoring an older volume,
+	// or when the schema is known to be compatible. Once the node is Ready
+	// on the lower image the status value drops to it and this field no
+	// longer matches anything, so it does not permit a later downgrade;
+	// remove it afterwards. Images without a capabilityVersion are never
+	// refused.
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`
+	// +optional
+	AllowDowngradeFrom string `json:"allowDowngradeFrom,omitempty"`
 	// +kubebuilder:validation:Enum=Always;IfNotPresent;Never
 	// +kubebuilder:default=IfNotPresent
 	// +optional
@@ -1087,6 +1103,22 @@ type DingoNodeStatus struct {
 	// Tip tracks tip slot progress; see the LedgerPipelineHealthy condition.
 	// +optional
 	Tip TipStatus `json:"tip,omitempty"`
+	// Image records which Dingo releases have run against the data volume.
+	// +optional
+	Image ImageStatus `json:"image,omitempty"`
+}
+
+// ImageStatus records the newest Dingo release to have run against the node's
+// data volume. It lives in status so it survives an operator restart.
+type ImageStatus struct {
+	// HighestCapabilityVersion is the highest spec.image.capabilityVersion
+	// whose image has been Ready on the data volume. A rollout that has not
+	// become Ready does not raise it. Dingo's schema migration cannot be
+	// reversed, so spec.image is refused while its capabilityVersion is lower
+	// than this value, unless spec.image.allowDowngradeFrom names it. Unset
+	// until a digest-pinned image with a capabilityVersion has been Ready.
+	// +optional
+	HighestCapabilityVersion string `json:"highestCapabilityVersion,omitempty"`
 }
 
 // +kubebuilder:object:root=true

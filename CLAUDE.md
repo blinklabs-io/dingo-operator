@@ -130,6 +130,15 @@ the regenerated files (`config/crd/bases/*.yaml`, `config/rbac/role.yaml`,
   `spec.podSecurityContext` when
   a custom or unrecognized image uses different IDs; an explicit context is
   preserved unchanged.
+- Dingo's schema migration is one-way, so `checkImageDowngrade`
+  (`internal/controller/image_guard.go`) refuses a `capabilityVersion` lower
+  than `status.image.highestCapabilityVersion` (reason `ImageDowngradeRefused`).
+  The mark is raised only in `reconcileStatus`, when the StatefulSet is Ready on
+  the spec's image; `spec.image.allowDowngradeFrom` equal to the mark permits
+  one downgrade and the mark drops with it. The check stays out of
+  `validateSpec`, which also judges other nodes when fencing a forger. Images
+  without a `capabilityVersion` are exempt. The chart's copy of the CRD in
+  `helm-charts` needs a sync for the new fields.
 - Cold keys never enter the cluster. The operator issues opcerts by sending
   the signable to a pluggable cold-signer (Bursa); it generates KES/VRF keys
   itself but never holds the cold key.

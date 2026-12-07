@@ -175,7 +175,7 @@ func keysSyncContainer(dn *dingov1alpha1.DingoNode) corev1.Container {
 	}
 	return corev1.Container{
 		Name:            keysSyncName,
-		Image:           imageRef(dn),
+		Image:           ImageRef(dn),
 		ImagePullPolicy: pullPolicy(dn),
 		Command:         []string{"/bin/sh", "-c", syncBlockProducerKeysScript},
 		VolumeMounts:    mounts,

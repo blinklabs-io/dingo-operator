@@ -289,7 +289,16 @@ func (r *DingoNodeReconciler) Reconcile(
 		return ctrl.Result{}, nil
 	}
 
-	if err := validateSpec(dn); err != nil {
+	err := validateSpec(dn)
+	reason := "InvalidSpec"
+	if err == nil {
+		// Not part of validateSpec: that also judges other nodes when fencing
+		// a forger, and a refused image leaves its pod running with its keys.
+		if derr := checkImageDowngrade(dn); derr != nil {
+			err, reason = derr, reasonImageDowngradeRefused
+		}
+	}
+	if err != nil {
 		logger.Info("invalid DingoNode spec", "error", err.Error())
 		// Resources are left as they are, but the running node is still
 		// watched: its KES window keeps closing whatever the spec says. Observe
@@ -322,7 +331,7 @@ func (r *DingoNodeReconciler) Reconcile(
 		// Requeue: nothing else reconciles the node until it or an owned
 		// resource changes, which would stop the observation above.
 		return ctrl.Result{RequeueAfter: requeueInterval}, r.markNotReady(
-			ctx, dn, "InvalidSpec", err,
+			ctx, dn, reason, err,
 		)
 	}
 
@@ -1170,6 +1179,7 @@ func (r *DingoNodeReconciler) reconcileStatus(
 	if err := r.Get(ctx, types.NamespacedName{Name: dn.Name, Namespace: dn.Namespace}, sts); err == nil {
 		ready = statefulSetReady(sts, desiredReplicas(dn))
 		rollingOut = !ready && statefulSetRollingOut(sts)
+		recordImageHighWater(dn, sts, ready)
 	} else if !apierrors.IsNotFound(err) {
 		return err
 	}

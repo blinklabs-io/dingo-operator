@@ -194,6 +194,36 @@ name so the topology is never emptied. Unknown refs stay on the headless name.
     a `DingoNode` that omits `spec.image.tag` gets that value. A spec that
     *pins* an older tag is still exposed.
 
+## Image downgrade guard
+
+Dingo migrates its metadata schema forward when it opens a volume an earlier
+release wrote, and the migration has no reverse. The schema version is internal
+to Dingo, so the operator tracks the release instead:
+`status.image.highestCapabilityVersion` is the highest
+`spec.image.capabilityVersion` whose image has been Ready on the data volume.
+It is in status, so it survives an operator restart.
+
+- It is raised only when the StatefulSet is Ready (rollout complete) and its
+  Dingo container uses the image the spec renders. A rollout that never becomes
+  Ready, or a held pod template that keeps the previous image, does not raise
+  it. A release that migrates the schema and then fails readiness therefore
+  leaves the mark where it was; the operator cannot see that migration.
+- While `spec.image.capabilityVersion` is lower than the mark, the reconcile is
+  refused on the same path as an invalid spec: `Degraded=True` and
+  `Ready=False` with reason `ImageDowngradeRefused`, the message naming both
+  versions, and the existing StatefulSet and pod untouched.
+- `spec.image.allowDowngradeFrom` overrides one refusal. It must equal the
+  mark (the refusal message names it). When the node is Ready on the lower
+  image the mark drops to that version, so the field matches nothing afterwards
+  and does not permit a later downgrade. Remove it once the node is Ready.
+- Images without a declared `capabilityVersion` (tag-only, or legacy digest and
+  tag pairs) are never refused and never raise the mark, because the operator
+  has no version to order. Switching a node from a declared version to a
+  tag-only image is therefore not guarded.
+- Versions are compared as semantic versions; a leading `v` is ignored and a
+  pre-release sorts below its release. A value that does not parse is not
+  compared.
+
 ## OpCert rotation state machine (block producers)
 
 `rotation.mode`: `MonitorOnly` (status/events only), `Assisted` (see below), or
