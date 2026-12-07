@@ -734,6 +734,83 @@ ordinal on an existing StatefulSet initially requests that template size; the
 operator expands its claim on a subsequent reconciliation. Reconciliation polls
 every two minutes. Plan replica increases with this asynchronous delay in mind.
 
+### Bootstrap from an existing volume (CSI cloning)
+
+Set `spec.persistence.cloneFrom` to bootstrap new data volumes from an
+already-synced data claim instead of a full sync. The operator uses standard
+Kubernetes CSI volume cloning (`dataSource` of kind `PersistentVolumeClaim` in
+the same namespace), so it works on any CSI driver that supports cloning, for
+example GKE's persistent disk driver. Unset, the node bootstraps as before.
+
+```yaml
+spec:
+  persistence:
+    size: 120Gi
+    cloneFrom:
+      claimName: dingo-data-relay-a-0
+```
+
+For each ordinal that has no data claim, the operator creates the claim with
+the clone `dataSource` before the StatefulSet can create an empty one. It never
+changes an existing claim and never writes to the source. The clone uses the
+source's storage class, so `persistence.storageClass` must be unset or equal to
+it. The `dingo.blinklabs.io/cloned-from` annotation marks a cloned claim.
+
+The source must be a Bound filesystem claim in the node's namespace and:
+
+- carry the same `cardano_network` and `dingo.blinklabs.io/storage-mode`
+  labels as this node's claims. Claims the operator creates carry both; label an
+  older claim by hand once you know its network and storage mode;
+- have a capacity no larger than `persistence.size`;
+- be a volume of the CSI driver its storage class names, with the class and
+  volume readable by the operator. A provisioner that is not a CSI driver (the
+  rancher local-path class, the k3s default, for one) ignores a clone source
+  and binds an empty volume, so such a source is refused;
+- sit where a pod of this node can reach it: if `spec.nodeSelector` fixes a
+  label that every term of the source volume's node affinity rules out (`In`
+  without the value, `NotIn` with it, or `DoesNotExist`), the clone could not be
+  placed in the source's zone and is refused;
+- not be one of this node's own data claims: the StatefulSet starts its lower
+  ordinals first, so the source would be mounted again before its clone is
+  taken. Clone a new replica from a claim of another, stopped DingoNode;
+- not be mounted by a running pod.
+
+The last rule is the consistency guarantee. A clone of a volume that is being
+written is only crash-consistent, so the operator refuses it instead of
+copying it. It does not scale the source down: stop the node that uses the
+source (for example `spec.replicas: 0`) before cloning, and start it again once
+the clones are Bound. The source is never changed, so nothing needs recovering.
+
+The `DataCloneReady` condition reports the outcome. While a source is refused
+the StatefulSet is held at the ordinals that already have a claim, so no pod
+starts a full resync on an empty claim. Reasons: `SourceNotFound`,
+`SourceNotBound`, `SourceIncompatible`, `StorageClassMismatch`,
+`TargetTooSmall`, `StorageClassNotFound`, `SourceVolumeNotFound`,
+`CloningUnsupported`, `ZoneMismatch`, `SourceIsOwnClaim`, `SourceInUse`, `ClonePending` (claims
+created, waiting to bind; a `WaitForFirstConsumer` class binds once a pod is
+scheduled), `CloneProvisioningFailed` (a claim is Pending and the driver
+reported `ProvisioningFailed` on it; the condition carries the message, for
+example a driver without clone support or a clone in another zone than the
+source), `CloneLost` (a cloned claim is `Lost`: its volume was deleted after it
+bound; the claim is not replaced), `NoReplicas` (status `Unknown`: with
+`spec.replicas: 0` no claim is missing and the source is not checked), `Cloned`
+and `ClaimsExist`. Once a claim exists the source is no
+longer checked, and a failed claim is reported but never replaced.
+
+Only the data claim is cloned. KES, VRF and opcert material is mounted from
+Secrets and memory-backed volumes, never stored on the data volume, so a clone
+carries no signing credentials and does not make a node a block producer.
+Cloned data from a source that never finished its own Mithril bootstrap
+resumes it.
+
+Whether a CSI driver implements cloning, and the exact zone its clone lands
+in, are known only to the driver: the operator reports them through
+`CloneProvisioningFailed` once the driver fails, and the claim stays Pending
+until the cause is fixed. The operator needs
+`create` on `persistentvolumeclaims`, `get` on `persistentvolumes` and
+`storageclasses`, and `get` and `list` on `events`; the Helm chart's RBAC must
+grant them.
+
 ### Data volume permissions
 
 Pods run with `securityContext.fsGroup`, so the kubelet makes the data volume
