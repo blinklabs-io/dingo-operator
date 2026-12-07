@@ -248,7 +248,7 @@ type onChainAttempt struct {
 // +kubebuilder:rbac:groups="",resources=services;configmaps;serviceaccounts,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;patch
+// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;patch
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list;delete
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
@@ -662,6 +662,11 @@ func (r *DingoNodeReconciler) reconcileResources(
 		return err
 	}
 	opts.DataVolumeName = dataName
+	replicas, err := r.reconcileDataClone(ctx, dn, opts)
+	if err != nil {
+		return err
+	}
+	opts.Replicas = replicas
 	// Set when the keys Secret is rejected or missing: the live pod template is
 	// kept.
 	keepTemplate := false

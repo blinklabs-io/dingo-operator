@@ -734,6 +734,61 @@ ordinal on an existing StatefulSet initially requests that template size; the
 operator expands its claim on a subsequent reconciliation. Reconciliation polls
 every two minutes. Plan replica increases with this asynchronous delay in mind.
 
+### Bootstrap from an existing volume (CSI cloning)
+
+Set `spec.persistence.cloneFrom` to bootstrap new data volumes from an
+already-synced data claim instead of a full sync. The operator uses standard
+Kubernetes CSI volume cloning (`dataSource` of kind `PersistentVolumeClaim` in
+the same namespace), so it works on any CSI driver that supports cloning, for
+example GKE's persistent disk driver. Unset, the node bootstraps as before.
+
+```yaml
+spec:
+  persistence:
+    size: 120Gi
+    cloneFrom:
+      claimName: dingo-data-relay-a-0
+```
+
+For each ordinal that has no data claim, the operator creates the claim with
+the clone `dataSource` before the StatefulSet can create an empty one. It never
+changes an existing claim and never writes to the source. The clone uses the
+source's storage class, so `persistence.storageClass` must be unset or equal to
+it. The `dingo.blinklabs.io/cloned-from` annotation marks a cloned claim.
+
+The source must be a Bound filesystem claim in the node's namespace and:
+
+- carry the same `cardano_network` and `dingo.blinklabs.io/storage-mode`
+  labels as this node's claims. Claims the operator creates carry both; label an
+  older claim by hand once you know its network and storage mode;
+- have a capacity no larger than `persistence.size`;
+- not be mounted by a running pod.
+
+The last rule is the consistency guarantee. A clone of a volume that is being
+written is only crash-consistent, so the operator refuses it instead of
+copying it. It does not scale the source down: stop the node that uses the
+source (for example `spec.replicas: 0`) before cloning, and start it again once
+the clones are Bound. The source is never changed, so nothing needs recovering.
+
+The `DataCloneReady` condition reports the outcome. While a source is refused
+the StatefulSet is held at the ordinals that already have a claim, so no pod
+starts a full resync on an empty claim. Reasons: `SourceNotFound`,
+`SourceNotBound`, `SourceIncompatible`, `StorageClassMismatch`,
+`TargetTooSmall`, `SourceInUse`, `ClonePending` (claims created, waiting to
+bind; a `WaitForFirstConsumer` class binds once a pod is scheduled), `Cloned`
+and `ClaimsExist`. Once a claim exists the source is no longer checked.
+
+Only the data claim is cloned. KES, VRF and opcert material is mounted from
+Secrets and memory-backed volumes, never stored on the data volume, so a clone
+carries no signing credentials and does not make a node a block producer.
+Cloned data from a source that never finished its own Mithril bootstrap
+resumes it.
+
+The operator cannot see whether a driver supports cloning or whether the clone
+can be placed in the source's zone. An unsupported or mis-placed clone leaves
+the claim Pending; the cause is in the claim's events. The operator needs
+`create` on `persistentvolumeclaims`; the Helm chart's RBAC must grant it.
+
 ### Data volume permissions
 
 Pods run with `securityContext.fsGroup`, so the kubelet makes the data volume

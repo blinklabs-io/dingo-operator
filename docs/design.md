@@ -162,6 +162,13 @@ name so the topology is never emptied. Unknown refs stay on the headless name.
   container is not rendered. `dingo serve` independently refuses to start
   on an incomplete sync, so a marker bug fails loudly rather than forging on
   partial state.
+- `persistence.cloneFrom` pre-creates each missing data claim with a CSI
+  `dataSource` (claim in the same namespace) before the StatefulSet exists for
+  that ordinal, because claim templates are immutable and the StatefulSet binds
+  to a claim by name. Source checks run only while a claim is missing; a
+  refused source holds the StatefulSet's replicas at the ordinals that have a
+  claim rather than letting an empty claim start a full resync. A source in use
+  is refused, not stopped. Details: README "Bootstrap from an existing volume".
 - A Mithril bootstrap peaks at roughly twice the node's steady-state disk.
   `dingo mithril sync` keeps the compressed immutable archives and the extracted
   chain on the data volume simultaneously, reclaiming the archives only once the

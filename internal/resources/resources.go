@@ -50,6 +50,11 @@ const (
 	TopologyChecksumAnnotation = "dingo.blinklabs.io/topology-checksum"
 	// KeysChecksumAnnotation forces a rollout when key material changes.
 	KeysChecksumAnnotation = "dingo.blinklabs.io/keys-checksum"
+	// StorageModeLabel records the Dingo storage mode (the database format) of
+	// a data claim, so a clone source can be matched against its target.
+	StorageModeLabel = "dingo.blinklabs.io/storage-mode"
+	// ClonedFromAnnotation names the claim a data claim was cloned from.
+	ClonedFromAnnotation = "dingo.blinklabs.io/cloned-from"
 	// KeysPoolAnnotation records the pool of the keys a pod stages. A pod keeps
 	// it as created, so it names the pool the pod forges for after the spec
 	// and the keys Secret have moved on.
@@ -1161,6 +1166,40 @@ func mountsBlockProducerKeys(
 	return IsBlockProducer(dn) && opts.MountKeys && dn.Spec.BlockProducer != nil
 }
 
+// DataClaimName returns the name of the StatefulSet data claim for an ordinal.
+func DataClaimName(
+	dn *dingov1alpha1.DingoNode,
+	opts RenderOptions,
+	ordinal int32,
+) string {
+	return opts.dataVolume() + "-" + dn.Name + "-" + strconv.Itoa(int(ordinal))
+}
+
+// CloneDataClaim returns the data claim for an ordinal, populated from the
+// source claim by CSI volume cloning. It stays in the source's storage class,
+// which cloning requires, and carries no owner reference: claims outlive the
+// StatefulSet under its Retain policy.
+func CloneDataClaim(
+	dn *dingov1alpha1.DingoNode,
+	opts RenderOptions,
+	ordinal int32,
+	source *corev1.PersistentVolumeClaim,
+) *corev1.PersistentVolumeClaim {
+	pvc := dataPVC(dn, opts)
+	pvc.Name = DataClaimName(dn, opts, ordinal)
+	pvc.Namespace = dn.Namespace
+	labels := SelectorLabels(dn)
+	maps.Copy(labels, pvc.Labels)
+	pvc.Labels = labels
+	pvc.Annotations = map[string]string{ClonedFromAnnotation: source.Name}
+	pvc.Spec.StorageClassName = source.Spec.StorageClassName
+	pvc.Spec.DataSource = &corev1.TypedLocalObjectReference{
+		Kind: "PersistentVolumeClaim",
+		Name: source.Name,
+	}
+	return &pvc
+}
+
 func dataPVC(
 	dn *dingov1alpha1.DingoNode,
 	opts RenderOptions,
@@ -1175,8 +1214,11 @@ func dataPVC(
 	}
 	pvc := corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:   opts.dataVolume(),
-			Labels: map[string]string{"cardano_network": dn.Spec.Network},
+			Name: opts.dataVolume(),
+			Labels: map[string]string{
+				"cardano_network": dn.Spec.Network,
+				StorageModeLabel:  storageMode(dn),
+			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes: []corev1.PersistentVolumeAccessMode{accessMode},
