@@ -91,7 +91,12 @@ func (r *DingoNodeReconciler) reconcileDataClone(
 		}
 		if source == nil {
 			var ferr error
-			source, refusal, ferr = r.checkCloneSource(ctx, dn, opts, from.ClaimName)
+			source, refusal, ferr = r.checkCloneSource(
+				ctx,
+				dn,
+				opts,
+				from.ClaimName,
+			)
 			if ferr != nil {
 				return 0, ferr
 			}
@@ -102,7 +107,11 @@ func (r *DingoNodeReconciler) reconcileDataClone(
 		claim := resources.CloneDataClaim(dn, opts, ordinal, source)
 		if err := r.Create(ctx, claim); err != nil &&
 			!apierrors.IsAlreadyExists(err) {
-			return 0, fmt.Errorf("create cloned data claim %s: %w", key.Name, err)
+			return 0, fmt.Errorf(
+				"create cloned data claim %s: %w",
+				key.Name,
+				err,
+			)
 		}
 		allowed++
 		pending++
@@ -110,7 +119,11 @@ func (r *DingoNodeReconciler) reconcileDataClone(
 	condition := metav1.Condition{
 		Type: condDataClone, ObservedGeneration: dn.Generation,
 		Status: metav1.ConditionTrue, Reason: "Cloned",
-		Message: fmt.Sprintf("%d data claim(s) cloned from %s", cloned, from.ClaimName),
+		Message: fmt.Sprintf(
+			"%d data claim(s) cloned from %s",
+			cloned,
+			from.ClaimName,
+		),
 	}
 	switch {
 	case refusal != nil:
@@ -160,10 +173,16 @@ func (r *DingoNodeReconciler) checkCloneSource(
 	}
 	reader := r.uncachedReader()
 	source := &corev1.PersistentVolumeClaim{}
-	err := reader.Get(ctx, client.ObjectKey{Name: name, Namespace: dn.Namespace}, source)
+	err := reader.Get(
+		ctx,
+		client.ObjectKey{Name: name, Namespace: dn.Namespace},
+		source,
+	)
 	if apierrors.IsNotFound(err) {
 		return nil, &cloneRefusal{"SourceNotFound", fmt.Sprintf(
-			"clone source claim %s not found in namespace %s", name, dn.Namespace,
+			"clone source claim %s not found in namespace %s",
+			name,
+			dn.Namespace,
 		)}, nil
 	}
 	if err != nil {
@@ -173,12 +192,17 @@ func (r *DingoNodeReconciler) checkCloneSource(
 	if refusal := compareCloneSource(dn, source, target); refusal != nil {
 		return nil, refusal, nil
 	}
-	if refusal, err := checkCloneStorage(ctx, reader, dn, source); refusal != nil || err != nil {
+	if refusal, err := checkCloneStorage(ctx, reader, dn, source); refusal != nil ||
+		err != nil {
 		return nil, refusal, err
 	}
 	pods := &corev1.PodList{}
 	if err := reader.List(ctx, pods, client.InNamespace(dn.Namespace)); err != nil {
-		return nil, nil, fmt.Errorf("list pods using clone source %s: %w", name, err)
+		return nil, nil, fmt.Errorf(
+			"list pods using clone source %s: %w",
+			name,
+			err,
+		)
 	}
 	for i := range pods.Items {
 		pod := &pods.Items[i]
@@ -186,10 +210,13 @@ func (r *DingoNodeReconciler) checkCloneSource(
 			continue
 		}
 		for _, volume := range pod.Spec.Volumes {
-			if c := volume.PersistentVolumeClaim; c != nil && c.ClaimName == name {
+			if c := volume.PersistentVolumeClaim; c != nil &&
+				c.ClaimName == name {
 				return nil, &cloneRefusal{"SourceInUse", fmt.Sprintf(
 					"clone source claim %s is mounted by pod %s; stop it so the "+
-						"copy is consistent", name, pod.Name,
+						"copy is consistent",
+					name,
+					pod.Name,
 				)}, nil
 			}
 		}
@@ -205,7 +232,8 @@ func compareCloneSource(
 	source, target *corev1.PersistentVolumeClaim,
 ) *cloneRefusal {
 	name := source.Name
-	if source.Status.Phase != corev1.ClaimBound || !source.DeletionTimestamp.IsZero() {
+	if source.Status.Phase != corev1.ClaimBound ||
+		!source.DeletionTimestamp.IsZero() {
 		return &cloneRefusal{"SourceNotBound", fmt.Sprintf(
 			"clone source claim %s is not Bound or is being deleted", name,
 		)}
@@ -228,20 +256,26 @@ func compareCloneSource(
 	class := source.Spec.StorageClassName
 	if class == nil || *class == "" {
 		return &cloneRefusal{"StorageClassMismatch", fmt.Sprintf(
-			"clone source claim %s has no storage class; CSI cloning needs one", name,
+			"clone source claim %s has no storage class; CSI cloning needs one",
+			name,
 		)}
 	}
-	if want := dn.Spec.Persistence.StorageClass; want != nil && *want != *class {
+	if want := dn.Spec.Persistence.StorageClass; want != nil &&
+		*want != *class {
 		return &cloneRefusal{"StorageClassMismatch", fmt.Sprintf(
 			"clone source claim %s uses storage class %q; a clone must use the "+
-				"same class", name, *class,
+				"same class",
+			name,
+			*class,
 		)}
 	}
 	size := source.Status.Capacity.Storage()
 	if size.IsZero() {
 		size = source.Spec.Resources.Requests.Storage()
 	}
-	if requested := target.Spec.Resources.Requests.Storage(); requested.Cmp(*size) < 0 {
+	if requested := target.Spec.Resources.Requests.Storage(); requested.Cmp(
+		*size,
+	) < 0 {
 		return &cloneRefusal{"TargetTooSmall", fmt.Sprintf(
 			"clone source claim %s holds %s, more than persistence.size %s",
 			name, size.String(), requested.String(),
@@ -266,7 +300,11 @@ func checkCloneStorage(
 ) (*cloneRefusal, error) {
 	name := source.Name
 	class := &storagev1.StorageClass{}
-	err := reader.Get(ctx, client.ObjectKey{Name: *source.Spec.StorageClassName}, class)
+	err := reader.Get(
+		ctx,
+		client.ObjectKey{Name: *source.Spec.StorageClassName},
+		class,
+	)
 	if apierrors.IsNotFound(err) {
 		return &cloneRefusal{"StorageClassNotFound", fmt.Sprintf(
 			"storage class %q of clone source claim %s not found",
@@ -274,10 +312,18 @@ func checkCloneStorage(
 		)}, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read storage class %s: %w", *source.Spec.StorageClassName, err)
+		return nil, fmt.Errorf(
+			"read storage class %s: %w",
+			*source.Spec.StorageClassName,
+			err,
+		)
 	}
 	volume := &corev1.PersistentVolume{}
-	err = reader.Get(ctx, client.ObjectKey{Name: source.Spec.VolumeName}, volume)
+	err = reader.Get(
+		ctx,
+		client.ObjectKey{Name: source.Spec.VolumeName},
+		volume,
+	)
 	if apierrors.IsNotFound(err) {
 		return &cloneRefusal{"SourceVolumeNotFound", fmt.Sprintf(
 			"volume %q of clone source claim %s not found",
@@ -285,7 +331,11 @@ func checkCloneStorage(
 		)}, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read source volume %s: %w", source.Spec.VolumeName, err)
+		return nil, fmt.Errorf(
+			"read source volume %s: %w",
+			source.Spec.VolumeName,
+			err,
+		)
 	}
 	if volume.Spec.CSI == nil || volume.Spec.CSI.Driver != class.Provisioner {
 		return &cloneRefusal{"CloningUnsupported", fmt.Sprintf(
@@ -300,7 +350,8 @@ func checkCloneStorage(
 			"persistence.cloneFrom volume %s of claim %s is only reachable from "+
 				"nodes its node affinity selects, and spec.nodeSelector excludes "+
 				"them; a clone must be created in the source's zone",
-			volume.Name, name,
+			volume.Name,
+			name,
 		)}, nil
 	}
 	return nil, nil
@@ -355,7 +406,8 @@ func (r *DingoNodeReconciler) cloneProvisioningFailure(
 	for i := range events.Items {
 		e := &events.Items[i]
 		ref := e.InvolvedObject
-		if e.Reason != "ProvisioningFailed" || ref.Kind != "PersistentVolumeClaim" ||
+		if e.Reason != "ProvisioningFailed" ||
+			ref.Kind != "PersistentVolumeClaim" ||
 			ref.Name != claim.Name ||
 			(ref.UID != "" && claim.UID != "" && ref.UID != claim.UID) {
 			continue

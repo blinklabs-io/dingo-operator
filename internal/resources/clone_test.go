@@ -62,7 +62,11 @@ func TestCloneDataClaimCarriesNoSigningMaterial(t *testing.T) {
 	assert.Equal(t, "synced", claim.Spec.DataSource.Name)
 	assert.Equal(t, "fast", *claim.Spec.StorageClassName)
 	assert.Empty(t, claim.OwnerReferences)
-	assert.Equal(t, map[string]string{ClonedFromAnnotation: "synced"}, claim.Annotations)
+	assert.Equal(
+		t,
+		map[string]string{ClonedFromAnnotation: "synced"},
+		claim.Annotations,
+	)
 	assert.Empty(t, claim.Spec.VolumeName)
 	assert.Nil(t, claim.Spec.Selector)
 	for _, tpl := range sts.Spec.VolumeClaimTemplates {
