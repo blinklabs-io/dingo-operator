@@ -247,6 +247,14 @@ func initContainers(
 	// set -e before the marker is written, so the next run wipes again rather
 	// than adopting leftovers.
 	//
+	// The wipe skips mountpoints. The Dingo image declares VOLUME /data/db, so
+	// the container runtime mounts a volume inside the data PVC in every
+	// container of the pod, init containers included. rm cannot remove a
+	// mountpoint ("Operation not permitted"), and under set -e that would abort
+	// before the resync marker is written and crash-loop the init container.
+	// The database lives directly under the data dir, not in that volume, so
+	// leaving the mountpoint in place loses nothing.
+	//
 	// dingo serve independently refuses to start on an incomplete sync, so a
 	// marker bug fails loudly at startup rather than forging on partial state.
 	const script = `set -eu
@@ -260,7 +268,16 @@ if [ "${FORCE_RESYNC:-false}" = "true" ]; then
   else
     echo "force resync requested; removing existing database"
     rm -f "$DONE" "$STARTED"
-    rm -rf "${CARDANO_DATABASE_PATH:?}/"*
+    set --
+    for entry in "${CARDANO_DATABASE_PATH:?}"/*; do
+      [ -e "$entry" ] || [ -L "$entry" ] || continue
+      if mountpoint -q "$entry"; then
+        echo "keeping mountpoint $entry"
+        continue
+      fi
+      set -- "$@" "$entry"
+    done
+    rm -rf -- "$@"
     touch "$RESYNCED"
   fi
 else
