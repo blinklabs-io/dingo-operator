@@ -102,7 +102,7 @@ func TestDataVolumeStickyInitContainer(t *testing.T) {
 			pod := BuildStatefulSet(tc.dn, tc.opts).Spec.Template.Spec
 			require.Equal(t, tc.names, initContainerNames(pod))
 			c := pod.InitContainers[0]
-			assert.Equal(t, imageRef(tc.dn), c.Image)
+			assert.Equal(t, ImageRef(tc.dn), c.Image)
 			assert.Equal(t, []string{
 				"/bin/sh", "-c",
 				"[ -k /data ] || chmod +t /data",

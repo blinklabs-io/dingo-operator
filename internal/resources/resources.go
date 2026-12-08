@@ -62,6 +62,10 @@ const (
 	// SigningAgentCertChecksumAnnotation forces a rollout when the signing
 	// agent client certificate pair changes; Dingo loads it at startup.
 	SigningAgentCertChecksumAnnotation = "dingo.blinklabs.io/signing-agent-cert-checksum"
+	// CapabilityVersionAnnotation records, on the StatefulSet itself, the
+	// spec.image.capabilityVersion its pod template was last rendered for.
+	// It is object metadata, so writing it rolls no pod.
+	CapabilityVersionAnnotation = "dingo.blinklabs.io/capability-version"
 	// ConfigChecksumAnnotation forces a rollout when the config bundle
 	// (config.json + genesis files) referenced by spec.configRef changes.
 	ConfigChecksumAnnotation = "dingo.blinklabs.io/config-checksum"
@@ -248,8 +252,8 @@ func TopologyConfigMapName(dn *dingov1alpha1.DingoNode) string {
 	return dn.Name + "-topology"
 }
 
-// imageRef returns the fully-qualified image reference.
-func imageRef(dn *dingov1alpha1.DingoNode) string {
+// ImageRef returns the fully-qualified image reference.
+func ImageRef(dn *dingov1alpha1.DingoNode) string {
 	repo := dn.Spec.Image.Repository
 	if repo == "" {
 		repo = "ghcr.io/blinklabs-io/dingo"
@@ -258,6 +262,18 @@ func imageRef(dn *dingov1alpha1.DingoNode) string {
 		return repo + "@" + dn.Spec.Image.Digest
 	}
 	return fmt.Sprintf("%s:%s", repo, imageTag(dn))
+}
+
+// RunsImage reports whether the Dingo container of sts uses the image dn
+// renders. A held pod template keeps the previous image while the spec names
+// another.
+func RunsImage(sts *appsv1.StatefulSet, dn *dingov1alpha1.DingoNode) bool {
+	for _, c := range sts.Spec.Template.Spec.Containers {
+		if c.Name == containerName {
+			return c.Image == ImageRef(dn)
+		}
+	}
+	return false
 }
 
 func imageTag(dn *dingov1alpha1.DingoNode) string {
@@ -823,7 +839,7 @@ func BuildStatefulSet(
 
 	container := corev1.Container{
 		Name:            containerName,
-		Image:           imageRef(dn),
+		Image:           ImageRef(dn),
 		ImagePullPolicy: pullPolicy(dn),
 		Env:             BuildEnv(dn, opts),
 		Ports:           containerPorts(dn),

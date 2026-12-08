@@ -53,7 +53,7 @@ func TestIPCSocketDirectory(t *testing.T) {
 			require.GreaterOrEqual(t, len(names), 2)
 			assert.Equal(t, ipcInitName, names[1])
 			c := pod.InitContainers[1]
-			assert.Equal(t, imageRef(tc.dn), c.Image)
+			assert.Equal(t, ImageRef(tc.dn), c.Image)
 			assert.Equal(t, []string{
 				"/bin/sh", "-c",
 				"mkdir -p /ipc/dingo && chmod 0755 /ipc/dingo",

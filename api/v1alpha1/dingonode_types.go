@@ -104,6 +104,7 @@ const (
 
 // ImageSpec configures the Dingo container image.
 // +kubebuilder:validation:XValidation:rule="!has(self.capabilityVersion) || has(self.digest)",message="capabilityVersion requires digest"
+// +kubebuilder:validation:XValidation:rule="!has(self.allowDowngradeFrom) || has(self.capabilityVersion)",message="allowDowngradeFrom requires capabilityVersion"
 // +kubebuilder:validation:XValidation:rule="!has(self.digest) || has(self.capabilityVersion) || (oldSelf.hasValue() && !has(oldSelf.value().capabilityVersion) && has(oldSelf.value().digest) && oldSelf.value().digest == self.digest && has(oldSelf.value().tag) && has(self.tag) && oldSelf.value().tag == self.tag)",message="capabilityVersion is required for a new digest, a digest or tag change, or once declared",optionalOldSelf=true
 type ImageSpec struct {
 	// +kubebuilder:default="ghcr.io/blinklabs-io/dingo"
@@ -125,6 +126,23 @@ type ImageSpec struct {
 	// +kubebuilder:validation:Pattern=`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`
 	// +optional
 	CapabilityVersion string `json:"capabilityVersion,omitempty"`
+	// AllowDowngradeFrom lets capabilityVersion be lower than
+	// status.image.highestCapabilityVersion, or not parse as a semantic
+	// version, but only while that status value equals this one. Dingo
+	// migrates its database forward when it opens a volume an earlier release
+	// wrote, and the migration has no reverse, so the operator refuses to roll
+	// an image that declares an earlier version than one already rolled out
+	// against the volume. Set this to the highest version named in the
+	// refusal after restoring an older volume, or when the schema is known to
+	// be compatible. Until the node is Ready on a lower image, further lower
+	// images are accepted; once it is, the status value drops to that image's
+	// version and this field stops matching. Remove it then: left in place, it
+	// matches again if a later upgrade returns the status value to it. Images
+	// without a capabilityVersion are never refused.
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`
+	// +optional
+	AllowDowngradeFrom string `json:"allowDowngradeFrom,omitempty"`
 	// +kubebuilder:validation:Enum=Always;IfNotPresent;Never
 	// +kubebuilder:default=IfNotPresent
 	// +optional
@@ -1115,6 +1133,24 @@ type DingoNodeStatus struct {
 	// Tip tracks tip slot progress; see the LedgerPipelineHealthy condition.
 	// +optional
 	Tip TipStatus `json:"tip,omitempty"`
+	// Image records which Dingo releases have run against the data volume.
+	// +optional
+	Image ImageStatus `json:"image,omitempty"`
+}
+
+// ImageStatus records the newest Dingo release to have run against the node's
+// data volume. It lives in status so it survives an operator restart.
+type ImageStatus struct {
+	// HighestCapabilityVersion is the highest spec.image.capabilityVersion
+	// whose pod template has been applied to the data volume, Ready or not,
+	// since an image may migrate the volume and then fail; or the lower one a
+	// downgrade spec.image.allowDowngradeFrom accepted once that is Ready.
+	// Dingo's schema migration cannot be reversed, so spec.image is refused
+	// while its capabilityVersion is lower than this value, unless
+	// spec.image.allowDowngradeFrom names it. Unset until a digest-pinned image
+	// with a capabilityVersion has been applied.
+	// +optional
+	HighestCapabilityVersion string `json:"highestCapabilityVersion,omitempty"`
 }
 
 // +kubebuilder:object:root=true

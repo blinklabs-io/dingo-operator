@@ -153,7 +153,7 @@ func initContainers(
 	// permission change keeps a sticky bit that is already set.
 	containers := []corev1.Container{{
 		Name:            dataStickyInitName,
-		Image:           imageRef(dn),
+		Image:           ImageRef(dn),
 		ImagePullPolicy: pullPolicy(dn),
 		Command: []string{
 			"/bin/sh",
@@ -170,7 +170,7 @@ func initContainers(
 		// the socket directory: v0.94.0 accepts only a parent it or root
 		// owns. chmod sets the mode whatever the runtime's umask is.
 		Name:            ipcInitName,
-		Image:           imageRef(dn),
+		Image:           ImageRef(dn),
 		ImagePullPolicy: pullPolicy(dn),
 		Command: []string{
 			"/bin/sh",
@@ -209,7 +209,7 @@ func initContainers(
 		}
 		containers = append(containers, corev1.Container{
 			Name:            keysInitName,
-			Image:           imageRef(dn),
+			Image:           ImageRef(dn),
 			ImagePullPolicy: pullPolicy(dn),
 			Command: []string{
 				"/bin/sh",
@@ -341,7 +341,7 @@ echo "mithril bootstrap complete"
 		containers,
 		corev1.Container{
 			Name:            mithrilInitName,
-			Image:           imageRef(dn),
+			Image:           ImageRef(dn),
 			ImagePullPolicy: pullPolicy(dn),
 			Command:         []string{"/bin/sh", "-c", script},
 			Env:             env,

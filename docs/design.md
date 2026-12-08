@@ -205,6 +205,60 @@ name so the topology is never emptied. Unknown refs stay on the headless name.
     a `DingoNode` that omits `spec.image.tag` gets that value. A spec that
     *pins* an older tag is still exposed.
 
+## Image downgrade guard
+
+Dingo migrates its metadata schema forward when it opens a volume an earlier
+release wrote, and the migration has no reverse. The schema version is internal
+to Dingo, so the operator tracks the release instead:
+`status.image.highestCapabilityVersion` is the highest
+`spec.image.capabilityVersion` whose pod template has been applied to the
+data volume's StatefulSet. It is in status, so it survives an operator restart.
+
+- The operator records on the StatefulSet, in the
+  `dingo.blinklabs.io/capability-version` annotation, the `capabilityVersion`
+  each pod template it applies was rendered for. The annotation is object
+  metadata, so writing it rolls no pod, and a held template keeps the
+  annotation of the template it holds.
+- The mark is raised from that annotation as soon as a template above it is
+  applied, at the start of each reconcile and again after resources are
+  applied, whether or not the rollout becomes Ready: a release can migrate the
+  schema and then fail readiness, and the operator cannot see that migration.
+  Going back after such a rollout needs `spec.image.allowDowngradeFrom`.
+  Reading it from the StatefulSet rather than the spec means a spec edited, or
+  a status write not yet visible, before the next reconcile still counts the
+  applied version. A StatefulSet written before the annotation existed is
+  judged by the spec until its next template write: it counts only while its
+  Dingo container uses the image the spec renders.
+- While `spec.image.capabilityVersion` is lower than the mark, or does not
+  parse while a mark exists, the reconcile is refused: `Degraded=True` and
+  `Ready=False` with reason `ImageDowngradeRefused`, the message naming both
+  versions. The check runs after duplicate-forger fencing, which other nodes
+  rely on this node to apply to itself. The pod template is held; the
+  StatefulSet is scaled to zero only when that fencing requires it, or when the
+  keys Secret no longer matches the pool the held template records, as for an
+  invalid spec.
+- `spec.image.allowDowngradeFrom` accepts lower images while it equals the
+  mark (the refusal message names it). Until the node is Ready on one, any
+  number of lower images may be requested. Once it is, the mark drops to that
+  image's version and the field stops matching, whether or not it is still set.
+  A version that does not parse never becomes the mark, so it leaves the mark
+  where it was; the StatefulSet Ready on exactly that image and version is not
+  refused, so the field may still be removed. Remove it then: left in place,
+  it matches again if a later upgrade returns the mark to that version.
+- Images without a declared `capabilityVersion` (tag-only, or legacy digest and
+  tag pairs) are never refused and never set the mark, because the operator
+  has no version to order. Switching a node from a declared version to a
+  tag-only image is therefore not guarded.
+- Versions are compared by semantic version precedence; a leading `v` is
+  ignored, a pre-release sorts below its release, and a numeric pre-release
+  identifier sorts below an alphanumeric one. A value that does not parse as a
+  semantic version, which the CRD pattern admits in some forms, never becomes
+  the mark.
+- The mark belongs to the `DingoNode`, not the volume. A `DingoNode` deleted
+  and recreated over a retained claim starts without one; the first
+  digest-pinned image with a parseable `capabilityVersion` applied to it sets
+  the mark.
+
 ## OpCert rotation state machine (block producers)
 
 `rotation.mode`: `MonitorOnly` (status/events only), `Assisted` (see below), or

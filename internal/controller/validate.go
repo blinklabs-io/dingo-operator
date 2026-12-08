@@ -65,6 +65,13 @@ func validateSpec(dn *dingov1alpha1.DingoNode) error {
 			"spec.image.capabilityVersion requires spec.image.digest",
 		)
 	}
+	if dn.Spec.Image.AllowDowngradeFrom != "" &&
+		dn.Spec.Image.CapabilityVersion == "" {
+		return errors.New(
+			"spec.image.allowDowngradeFrom requires " +
+				"spec.image.capabilityVersion",
+		)
+	}
 	if dn.Spec.Network == "custom" && dn.Spec.NetworkMagic == nil {
 		return errors.New("network \"custom\" requires spec.networkMagic")
 	}
