@@ -36,9 +36,10 @@ type podSeries struct {
 //
 // Every pod runs the leader checks, so the pods of one node report the same
 // won, scheduled and yielded counts. A pod forges and adopts a slot's block
-// only when the KES agent signs its header, so the pods' forged, adopted and
-// slot battle counts are mostly disjoint; an identical header signed twice
-// counts on both pods.
+// only when the KES agent signs its header, so the pods' forged and adopted
+// counts are mostly disjoint; an identical header signed twice counts on both
+// pods. Pods that built the same block see the same rival, so a slot battle
+// counts once on each of them.
 //
 // Nodes: "a" and "b" run two pods, "c" runs one, "d" runs two pods and two
 // pools. Pods "d-0" and "d-1" forged 110 and adopted 105 blocks for the 100
@@ -102,12 +103,15 @@ var metricInputs = map[string][]podSeries{
 }
 
 // battleOutcomes is the settled slot battle increase per pod and result.
-var battleOutcomes = []struct {
+// battleOutcome is one pod's settled slot battle increase for a result.
+type battleOutcome struct {
 	pod    string
 	poolID string
 	result string
 	inc    float64
-}{
+}
+
+var battleOutcomes = []battleOutcome{
 	{"a-0", "", "won", 20},
 	{"a-1", "", "won", 10},
 	{"a-0", "", "lost", 10},
@@ -143,12 +147,14 @@ func seriesLine(metric string, s podSeries, chain string) string {
 // forgingHealthCases are the dashboard queries a multi-pod DingoNode
 // must report once per node: the expected value per (namespace, pod) label
 // set, where pod is the DingoNode the pods belong to.
-var forgingHealthCases = []struct {
+type forgingHealthCase struct {
 	name    string
 	panelID int
 	refID   string
 	want    map[string]float64
-}{
+}
+
+var forgingHealthCases = []forgingHealthCase{
 	{"header WON", 41, "WON", map[string]float64{`{namespace="ns", pod="a"}`: 100, `{namespace="ns", pod="b"}`: 100, `{namespace="ns", pod="c"}`: 50, `{namespace="ns", pod="d"}`: 140}},
 	{"header ADP", 41, "ADP", map[string]float64{`{namespace="ns", pod="a"}`: 90, `{namespace="ns", pod="b"}`: 70, `{namespace="ns", pod="c"}`: 50, `{namespace="ns", pod="d"}`: 120}},
 	{"header YLD", 41, "YLD", map[string]float64{`{namespace="ns", pod="a"}`: 10, `{namespace="ns", pod="d"}`: 15}},
@@ -164,9 +170,9 @@ var forgingHealthCases = []struct {
 	{"schedule FRG", 54, "FRG", map[string]float64{`{namespace="ns", pod="a"}`: 90, `{namespace="ns", pod="b"}`: 80, `{namespace="ns", pod="c"}`: 50, `{namespace="ns", pod="d"}`: 140}},
 	{"schedule ADP", 54, "ADP", map[string]float64{`{namespace="ns", pod="a"}`: 90, `{namespace="ns", pod="b"}`: 70, `{namespace="ns", pod="c"}`: 50, `{namespace="ns", pod="d"}`: 120}},
 	{"schedule YLD", 54, "YLD", map[string]float64{`{namespace="ns", pod="a"}`: 10, `{namespace="ns", pod="d"}`: 15}},
-	{"schedule BD", 54, "BD", map[string]float64{`{namespace="ns", pod="a"}`: 50, `{namespace="ns", pod="d"}`: 25}},
-	{"schedule BW", 54, "BW", map[string]float64{`{namespace="ns", pod="a"}`: 30, `{namespace="ns", pod="d"}`: 15}},
-	{"schedule BL", 54, "BL", map[string]float64{`{namespace="ns", pod="a"}`: 20, `{namespace="ns", pod="d"}`: 10}},
+	{"schedule BD", 54, "BD", map[string]float64{`{namespace="ns", pod="a"}`: 30, `{namespace="ns", pod="d"}`: 15}},
+	{"schedule BW", 54, "BW", map[string]float64{`{namespace="ns", pod="a"}`: 20, `{namespace="ns", pod="d"}`: 10}},
+	{"schedule BL", 54, "BL", map[string]float64{`{namespace="ns", pod="a"}`: 10, `{namespace="ns", pod="d"}`: 10}},
 	{"schedule REA0", 54, "REA0", map[string]float64{`{namespace="ns", pod="a"}`: 0, `{namespace="ns", pod="b"}`: 0, `{namespace="ns", pod="c"}`: 0, `{namespace="ns", pod="d"}`: 0}},
 	{"schedule WON0", 54, "WON0", map[string]float64{`{namespace="ns", pod="a"}`: 0, `{namespace="ns", pod="b"}`: 0, `{namespace="ns", pod="c"}`: 0, `{namespace="ns", pod="d"}`: 0}},
 	{"schedule RDY", 54, "RDY", map[string]float64{`{cardano_network="mainnet", namespace="ns", pod="a"}`: 1, `{cardano_network="mainnet", namespace="ns", pod="b"}`: 1, `{cardano_network="mainnet", namespace="ns", pod="c"}`: 1, `{cardano_network="mainnet", namespace="ns", pod="d"}`: 1}},
@@ -231,7 +237,7 @@ func splitSeries(metric string, s podSeries, split bool) string {
 // expressions; it is skipped when promtool is not installed.
 func TestForgingHealthCountsMultiPodProducerOnce(t *testing.T) {
 	t.Parallel()
-	runForgingHealthCases(t, false)
+	runForgingHealthCases(t, false, metricInputs, battleOutcomes, credentialPods, forgingHealthCases)
 }
 
 // TestForgingHealthSumsASplitPodSeriesFirst requires the same totals when
@@ -239,16 +245,48 @@ func TestForgingHealthCountsMultiPodProducerOnce(t *testing.T) {
 // extra label: each pod must count both segments, not only the larger one.
 func TestForgingHealthSumsASplitPodSeriesFirst(t *testing.T) {
 	t.Parallel()
-	runForgingHealthCases(t, true)
+	runForgingHealthCases(t, true, metricInputs, battleOutcomes, credentialPods, forgingHealthCases)
 }
 
-func runForgingHealthCases(t *testing.T, split bool) {
+// TestForgingHealthCountsSettledBattlesUncapped requires slot battles that
+// settle in the range for slots won before it to count in full: node "e" won
+// 5 slots in the range while 10 battles were detected and settled won and 10
+// settled lost. Both pods built each block and saw the same rival, so each
+// reports every battle and the node counts it once.
+func TestForgingHealthCountsSettledBattlesUncapped(t *testing.T) {
+	t.Parallel()
+	inputs := map[string][]podSeries{
+		"dingo_metrics_leader_slot_won_total": {{"e-0", "", 5}, {"e-1", "", 5}},
+		"dingo_metrics_slotBattlesTotal_int":  {{"e-0", "", 10}, {"e-1", "", 10}},
+	}
+	outcomes := []battleOutcome{
+		{"e-0", "", "won", 10},
+		{"e-1", "", "won", 10},
+		{"e-0", "", "lost", 10},
+		{"e-1", "", "lost", 10},
+	}
+	cases := []forgingHealthCase{
+		{"schedule BD", 54, "BD", map[string]float64{`{namespace="ns", pod="e"}`: 10}},
+		{"schedule BW", 54, "BW", map[string]float64{`{namespace="ns", pod="e"}`: 10}},
+		{"schedule BL", 54, "BL", map[string]float64{`{namespace="ns", pod="e"}`: 10}},
+	}
+	runForgingHealthCases(t, false, inputs, outcomes, []string{"e-0", "e-1"}, cases)
+}
+
+func runForgingHealthCases(
+	t *testing.T,
+	split bool,
+	inputs map[string][]podSeries,
+	outcomes []battleOutcome,
+	credentials []string,
+	cases []forgingHealthCase,
+) {
 	t.Helper()
 	promtool, err := exec.LookPath("promtool")
 	if err != nil {
 		t.Skip("promtool is not installed")
 	}
-	for _, tc := range forgingHealthCases {
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			expr := dashboardTarget(t, tc.panelID, tc.refID)
@@ -258,12 +296,12 @@ func runForgingHealthCases(t *testing.T, split bool) {
 			}
 			var b strings.Builder
 			b.WriteString("evaluation_interval: 1m\ntests:\n  - interval: 1m\n    input_series:\n")
-			for metric, series := range metricInputs {
+			for metric, series := range inputs {
 				for _, s := range series {
 					b.WriteString(splitSeries(metric, s, split))
 				}
 			}
-			for _, o := range battleOutcomes {
+			for _, o := range outcomes {
 				inc, chains := o.inc, []string{""}
 				if split {
 					inc, chains = inc/2, []string{"", `,chain="cardano"`}
@@ -279,7 +317,7 @@ func runForgingHealthCases(t *testing.T, split bool) {
 					)
 				}
 			}
-			for _, pod := range credentialPods {
+			for _, pod := range credentials {
 				fmt.Fprintf(&b,
 					"      - series: 'dingo_forge_credentials_valid{namespace=\"ns\",pod=%q,cardano_network=\"mainnet\"}'\n        values: '1+0x10'\n",
 					pod,
