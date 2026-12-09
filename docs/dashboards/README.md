@@ -30,6 +30,14 @@ one series per `pool_id`. The KES Rotation Timeline, KES Periods Left over Time
 and Rotations Applied panels then show a row or series per pool, labelled with
 the pod and a shortened pool ID. A producer with one pool shows as before.
 
+On Forging Health, the leader slot and block totals count a DingoNode once, not
+once per pod. Every pod of a multi-replica DingoNode checks the same leader
+slots, so the queries take the pods' maximum for leader slots won, scheduled
+and yielded. Only the pod whose header the KES agent signs forges and adopts a
+slot's block, so forged and adopted blocks and slot battles are the pods' sum,
+capped at the leader slots won. A DingoNode is its pods without the StatefulSet
+ordinal, so those panels name the DingoNode rather than a pod.
+
 The screenshots below were rendered from synthetic metrics for one network
 with two relays, an API node and a block producer that forges for two pools.
 
@@ -177,6 +185,10 @@ promtool check rules alerts.yaml
 promtool test rules alerts_test.yaml
 ```
 
+`go test ./docs/dashboards/` evaluates the Forging Health queries against
+synthetic multi-pod series with promtool and is skipped when promtool is not
+installed.
+
 ## Datasource
 
 All dashboards select their Prometheus datasource through the `$datasource`
@@ -244,6 +256,7 @@ docs/dashboards/
   provisioning.yaml            Grafana file provisioning provider
   alerts.yaml                  Prometheus alert rules
   alerts_test.yaml             promtool unit tests for alerts.yaml
+  forging_health_test.go       Go test that evaluates Forging Health queries with promtool
   screenshots/                 Dashboards rendered from synthetic metrics
   README.md                    This file
 ```
