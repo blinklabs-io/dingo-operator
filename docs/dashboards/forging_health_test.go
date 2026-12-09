@@ -91,22 +91,32 @@ var metricInputs = map[string][]podSeries{
 	},
 	"dingo_forge_yielded_to_own_pool_total": {
 		{"a-0", "", 10}, {"a-1", "", 10},
+		{"d-0", "p1", 10}, {"d-1", "p1", 10},
+		{"d-0", "p2", 5}, {"d-1", "p2", 5},
 	},
 	"dingo_metrics_slotBattlesTotal_int": {
 		{"a-0", "", 30}, {"a-1", "", 20},
+		{"d-0", "p1", 10}, {"d-1", "p1", 5},
+		{"d-0", "p2", 5}, {"d-1", "p2", 5},
 	},
 }
 
 // battleOutcomes is the settled slot battle increase per pod and result.
 var battleOutcomes = []struct {
 	pod    string
+	poolID string
 	result string
 	inc    float64
 }{
-	{"a-0", "won", 20},
-	{"a-1", "won", 10},
-	{"a-0", "lost", 10},
-	{"a-1", "lost", 10},
+	{"a-0", "", "won", 20},
+	{"a-1", "", "won", 10},
+	{"a-0", "", "lost", 10},
+	{"a-1", "", "lost", 10},
+	{"d-0", "p1", "won", 5},
+	{"d-1", "p1", "won", 5},
+	{"d-0", "p2", "won", 5},
+	{"d-0", "p1", "lost", 5},
+	{"d-1", "p2", "lost", 5},
 }
 
 var credentialPods = []string{"a-0", "a-1", "b-0", "b-1", "c-0", "d-0", "d-1"}
@@ -141,22 +151,22 @@ var forgingHealthCases = []struct {
 }{
 	{"header WON", 41, "WON", map[string]float64{`{namespace="ns", pod="a"}`: 100, `{namespace="ns", pod="b"}`: 100, `{namespace="ns", pod="c"}`: 50, `{namespace="ns", pod="d"}`: 140}},
 	{"header ADP", 41, "ADP", map[string]float64{`{namespace="ns", pod="a"}`: 90, `{namespace="ns", pod="b"}`: 70, `{namespace="ns", pod="c"}`: 50, `{namespace="ns", pod="d"}`: 120}},
-	{"header YLD", 41, "YLD", map[string]float64{`{namespace="ns", pod="a"}`: 10}},
+	{"header YLD", 41, "YLD", map[string]float64{`{namespace="ns", pod="a"}`: 10, `{namespace="ns", pod="d"}`: 15}},
 	{"header UNC", 41, "UNC", map[string]float64{`{namespace="ns", pod="a"}`: 20}},
 	{"outcomes adopted", 45, "A", map[string]float64{`{}`: 330}},
 	{"outcomes forged not adopted", 45, "B", map[string]float64{`{}`: 30}},
-	{"outcomes no block", 45, "C", map[string]float64{`{}`: 20}},
-	{"outcomes yielded", 45, "D", map[string]float64{`{}`: 10}},
+	{"outcomes no block", 45, "C", map[string]float64{`{}`: 5}},
+	{"outcomes yielded", 45, "D", map[string]float64{`{}`: 25}},
 	{"blocks by producer", 46, "A", map[string]float64{`{namespace="ns", pod="a"}`: 90, `{namespace="ns", pod="b"}`: 70, `{namespace="ns", pod="c"}`: 50, `{namespace="ns", pod="d"}`: 120}},
 	{"blocks adopted per hour", 28, "A", map[string]float64{`{namespace="ns", pod="a"}`: 90, `{namespace="ns", pod="b"}`: 70, `{namespace="ns", pod="c"}`: 50, `{namespace="ns", pod="d"}`: 120}},
 	{"schedule REA", 54, "REA", map[string]float64{`{namespace="ns", pod="a"}`: 120, `{namespace="ns", pod="b"}`: 100, `{namespace="ns", pod="c"}`: 50, `{namespace="ns", pod="d"}`: 140}},
 	{"schedule WON", 54, "WON", map[string]float64{`{namespace="ns", pod="a"}`: 100, `{namespace="ns", pod="b"}`: 100, `{namespace="ns", pod="c"}`: 50, `{namespace="ns", pod="d"}`: 140}},
 	{"schedule FRG", 54, "FRG", map[string]float64{`{namespace="ns", pod="a"}`: 90, `{namespace="ns", pod="b"}`: 80, `{namespace="ns", pod="c"}`: 50, `{namespace="ns", pod="d"}`: 140}},
 	{"schedule ADP", 54, "ADP", map[string]float64{`{namespace="ns", pod="a"}`: 90, `{namespace="ns", pod="b"}`: 70, `{namespace="ns", pod="c"}`: 50, `{namespace="ns", pod="d"}`: 120}},
-	{"schedule YLD", 54, "YLD", map[string]float64{`{namespace="ns", pod="a"}`: 10}},
-	{"schedule BD", 54, "BD", map[string]float64{`{namespace="ns", pod="a"}`: 50}},
-	{"schedule BW", 54, "BW", map[string]float64{`{namespace="ns", pod="a"}`: 30}},
-	{"schedule BL", 54, "BL", map[string]float64{`{namespace="ns", pod="a"}`: 20}},
+	{"schedule YLD", 54, "YLD", map[string]float64{`{namespace="ns", pod="a"}`: 10, `{namespace="ns", pod="d"}`: 15}},
+	{"schedule BD", 54, "BD", map[string]float64{`{namespace="ns", pod="a"}`: 50, `{namespace="ns", pod="d"}`: 25}},
+	{"schedule BW", 54, "BW", map[string]float64{`{namespace="ns", pod="a"}`: 30, `{namespace="ns", pod="d"}`: 15}},
+	{"schedule BL", 54, "BL", map[string]float64{`{namespace="ns", pod="a"}`: 20, `{namespace="ns", pod="d"}`: 10}},
 	{"schedule REA0", 54, "REA0", map[string]float64{`{namespace="ns", pod="a"}`: 0, `{namespace="ns", pod="b"}`: 0, `{namespace="ns", pod="c"}`: 0, `{namespace="ns", pod="d"}`: 0}},
 	{"schedule WON0", 54, "WON0", map[string]float64{`{namespace="ns", pod="a"}`: 0, `{namespace="ns", pod="b"}`: 0, `{namespace="ns", pod="c"}`: 0, `{namespace="ns", pod="d"}`: 0}},
 	{"schedule RDY", 54, "RDY", map[string]float64{`{cardano_network="mainnet", namespace="ns", pod="a"}`: 1, `{cardano_network="mainnet", namespace="ns", pod="b"}`: 1, `{cardano_network="mainnet", namespace="ns", pod="c"}`: 1, `{cardano_network="mainnet", namespace="ns", pod="d"}`: 1}},
@@ -258,10 +268,14 @@ func runForgingHealthCases(t *testing.T, split bool) {
 				if split {
 					inc, chains = inc/2, []string{"", `,chain="cardano"`}
 				}
+				pool := ""
+				if o.poolID != "" {
+					pool = fmt.Sprintf(`,pool_id=%q`, o.poolID)
+				}
 				for _, chain := range chains {
 					fmt.Fprintf(&b,
-						"      - series: 'dingo_forge_slot_battle_outcomes_total{namespace=\"ns\",pod=%q,cardano_network=\"mainnet\",result=%q%s}'\n        values: '0+%gx10'\n",
-						o.pod, o.result, chain, inc/10,
+						"      - series: 'dingo_forge_slot_battle_outcomes_total{namespace=\"ns\",pod=%q,cardano_network=\"mainnet\",result=%q%s%s}'\n        values: '0+%gx10'\n",
+						o.pod, o.result, pool, chain, inc/10,
 					)
 				}
 			}
