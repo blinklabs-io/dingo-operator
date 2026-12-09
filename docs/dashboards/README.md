@@ -33,10 +33,12 @@ the pod and a shortened pool ID. A producer with one pool shows as before.
 On Forging Health, the leader slot and block totals count a DingoNode once, not
 once per pod. Every pod of a multi-replica DingoNode checks the same leader
 slots, so the queries take the pods' maximum for leader slots won, scheduled
-and yielded. Only the pod whose header the KES agent signs forges and adopts a
-slot's block, so forged and adopted blocks and slot battles are the pods' sum,
-capped at the leader slots won. A DingoNode is its pods without the StatefulSet
-ordinal, so those panels name the DingoNode rather than a pod.
+and yielded. Pods sharing a KES agent that lead the same slot can each build
+the same block and count it forged and adopted, so forged and adopted blocks
+and slot battles are the pods' sum, capped at the leader slots won. Each pod's
+series are summed first, so a label change on a pod does not drop a segment.
+A DingoNode is its pods without the StatefulSet ordinal, so those panels name
+the DingoNode rather than a pod.
 
 The screenshots below were rendered from synthetic metrics for one network
 with two relays, an API node and a block producer that forges for two pools.
@@ -185,9 +187,9 @@ promtool check rules alerts.yaml
 promtool test rules alerts_test.yaml
 ```
 
-`go test ./docs/dashboards/` evaluates the Forging Health queries against
-synthetic multi-pod series with promtool and is skipped when promtool is not
-installed.
+From the repository root, `go test ./docs/dashboards/` evaluates the Forging
+Health queries against synthetic multi-pod series with promtool and is skipped
+when promtool is not installed.
 
 ## Datasource
 
