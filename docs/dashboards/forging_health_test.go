@@ -111,10 +111,13 @@ var battleOutcomes = []struct {
 
 var credentialPods = []string{"a-0", "a-1", "b-0", "b-1", "c-0", "d-0", "d-1"}
 
-func seriesLine(metric string, s podSeries) string {
+func seriesLine(metric string, s podSeries, chain string) string {
 	labels := fmt.Sprintf(
 		`namespace="ns",pod=%q,cardano_network="mainnet"`, s.pod,
 	)
+	if chain != "" {
+		labels += fmt.Sprintf(`,chain=%q`, chain)
+	}
 	if s.poolID != "" {
 		labels += fmt.Sprintf(`,pool_id=%q`, s.poolID)
 	}
@@ -198,6 +201,18 @@ func dashboardTarget(t *testing.T, panelID int, refID string) string {
 	return ""
 }
 
+// splitSeries returns the lines for one pod's counter. With split set the
+// increase is divided between two series that differ only by a chain label,
+// as when a new const label starts a new series for the same pod and pool;
+// both series cover the whole window so every increase stays exact.
+func splitSeries(metric string, s podSeries, split bool) string {
+	if !split {
+		return seriesLine(metric, s, "")
+	}
+	s.inc /= 2
+	return seriesLine(metric, s, "") + seriesLine(metric, s, "cardano")
+}
+
 // TestForgingHealthCountsMultiPodProducerOnce evaluates the Forging Health
 // queries over a producer whose pods each check the same leader slots and
 // requires one count per DingoNode, not one per pod.
@@ -206,6 +221,19 @@ func dashboardTarget(t *testing.T, panelID int, refID string) string {
 // expressions; it is skipped when promtool is not installed.
 func TestForgingHealthCountsMultiPodProducerOnce(t *testing.T) {
 	t.Parallel()
+	runForgingHealthCases(t, false)
+}
+
+// TestForgingHealthSumsASplitPodSeriesFirst requires the same totals when
+// every pod's counters are split across two series that differ only by an
+// extra label: each pod must count both segments, not only the larger one.
+func TestForgingHealthSumsASplitPodSeriesFirst(t *testing.T) {
+	t.Parallel()
+	runForgingHealthCases(t, true)
+}
+
+func runForgingHealthCases(t *testing.T, split bool) {
+	t.Helper()
 	promtool, err := exec.LookPath("promtool")
 	if err != nil {
 		t.Skip("promtool is not installed")
@@ -222,14 +250,20 @@ func TestForgingHealthCountsMultiPodProducerOnce(t *testing.T) {
 			b.WriteString("evaluation_interval: 1m\ntests:\n  - interval: 1m\n    input_series:\n")
 			for metric, series := range metricInputs {
 				for _, s := range series {
-					b.WriteString(seriesLine(metric, s))
+					b.WriteString(splitSeries(metric, s, split))
 				}
 			}
 			for _, o := range battleOutcomes {
-				fmt.Fprintf(&b,
-					"      - series: 'dingo_forge_slot_battle_outcomes_total{namespace=\"ns\",pod=%q,cardano_network=\"mainnet\",result=%q}'\n        values: '0+%gx10'\n",
-					o.pod, o.result, o.inc/10,
-				)
+				inc, chains := o.inc, []string{""}
+				if split {
+					inc, chains = inc/2, []string{"", `,chain="cardano"`}
+				}
+				for _, chain := range chains {
+					fmt.Fprintf(&b,
+						"      - series: 'dingo_forge_slot_battle_outcomes_total{namespace=\"ns\",pod=%q,cardano_network=\"mainnet\",result=%q%s}'\n        values: '0+%gx10'\n",
+						o.pod, o.result, chain, inc/10,
+					)
+				}
 			}
 			for _, pod := range credentialPods {
 				fmt.Fprintf(&b,
