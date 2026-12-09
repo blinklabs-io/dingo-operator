@@ -35,8 +35,11 @@ once per pod. Every pod of a multi-replica DingoNode checks the same leader
 slots, so the queries take the pods' maximum for leader slots won, scheduled
 and yielded. Pods sharing a KES agent that lead the same slot can each build
 the same block and count it forged and adopted, so forged and adopted blocks
-and slot battles are the pods' sum, capped at the leader slots won. Each pod's
-series are summed first, so a label change on a pod does not drop a segment.
+are the pods' sum, capped at the leader slots won. Pods that built the same
+block see the same rival, so slot battles take the pods' maximum, uncapped: a
+battle settles a security parameter of blocks after its slot, often outside
+the range that counted the win. Each pod's series are summed first, so a label
+change on a pod does not drop a segment.
 A DingoNode is its pods without the StatefulSet ordinal, so those panels name
 the DingoNode rather than a pod.
 
