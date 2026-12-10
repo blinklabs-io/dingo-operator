@@ -760,6 +760,18 @@ func BuildEnv(dn *dingov1alpha1.DingoNode, opts RenderOptions) []corev1.EnvVar {
 	}
 	env = append(env, apiEnv(dn)...)
 	env = mergeEnv(env, dn.Spec.Environment)
+	// ValidateSpecEnv keeps these names apart from every name above; an
+	// entry that names one anyway is dropped, so it never shadows the
+	// operator's value.
+	rendered := make(map[string]bool, len(env))
+	for _, e := range env {
+		rendered[e.Name] = true
+	}
+	for _, e := range dn.Spec.Env {
+		if !rendered[e.Name] {
+			env = append(env, *e.DeepCopy())
+		}
+	}
 	// The gate applies to the merged result too: a spec.environment override
 	// restating VoteKeyPath where no vote.skey is staged would point Dingo at
 	// a missing file and fail its startup.

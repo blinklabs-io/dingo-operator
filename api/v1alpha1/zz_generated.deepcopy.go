@@ -259,6 +259,13 @@ func (in *DingoNodeSpec) DeepCopyInto(out *DingoNodeSpec) {
 			(*out)[key] = val
 		}
 	}
+	if in.Env != nil {
+		in, out := &in.Env, &out.Env
+		*out = make([]corev1.EnvVar, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
 	in.Mithril.DeepCopyInto(&out.Mithril)
 	in.HistoryExpiry.DeepCopyInto(&out.HistoryExpiry)
 	in.Topology.DeepCopyInto(&out.Topology)
