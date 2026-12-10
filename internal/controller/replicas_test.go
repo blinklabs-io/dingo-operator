@@ -106,6 +106,7 @@ func TestValidateSpecProducerReplicas(t *testing.T) {
 		dn      *dingov1alpha1.DingoNode
 		wantErr bool
 	}{
+		{"key file producer, stopped", keyFile(0), false},
 		{"key file producer, one pod", keyFile(1), false},
 		{"key file producer, two pods", keyFile(2), true},
 		{"agent producer, two pods", agentProducer(2), false},
@@ -488,4 +489,40 @@ func TestUpsertStatefulSetScalesRollingRelay(t *testing.T) {
 	))
 	require.NotNil(t, got.Spec.Replicas)
 	assert.Equal(t, int32(3), *got.Spec.Replicas)
+}
+
+func TestLocalKeyProducerStopsAndRestarts(t *testing.T) {
+	t.Parallel()
+	dn := forgerNode("bp", "ns", conflictPoolID, "keys-a", 0)
+	dn.UID = types.UID("uid-bp")
+	sts := ownedWorkload(dn, dn, conflictPoolID, 1)
+	c := conflictClient(t, dn, sts)
+	r := reconcilerFor(c)
+	for _, count := range []int32{0, 0, 1} {
+		dn.Spec.Replicas = new(count)
+		require.NoError(t, validateSpec(dn))
+		_, err := r.upsertStatefulSet(
+			t.Context(),
+			dn,
+			resources.RenderOptions{
+				Replicas:  desiredReplicas(dn),
+				MountKeys: true,
+			},
+			false,
+		)
+		require.NoError(t, err)
+		var got appsv1.StatefulSet
+		require.NoError(
+			t,
+			c.Get(t.Context(), client.ObjectKeyFromObject(dn), &got),
+		)
+		require.NotNil(t, got.Spec.Replicas)
+		require.Equal(t, count, *got.Spec.Replicas)
+		require.True(t, metav1.IsControlledBy(&got, dn))
+		require.Equal(
+			t,
+			sts.Spec.VolumeClaimTemplates,
+			got.Spec.VolumeClaimTemplates,
+		)
+	}
 }

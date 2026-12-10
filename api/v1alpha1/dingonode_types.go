@@ -825,13 +825,15 @@ type DingoNodeSpec struct {
 	ConfigRef string `json:"configRef,omitempty"`
 	// +optional
 	Image ImageSpec `json:"image,omitempty"`
-	// Replicas is the number of pods. A block producer honours it only when it
-	// signs through spec.blockProducer.signingAgent, where every pod forges and
-	// the agent's one-header-per-slot guard admits the first. That guard needs
-	// a Bursa KES agent of v0.23.0 or later, and every pod must reach one
-	// guard. A block producer that holds its KES key in a Secret runs one pod,
-	// and a larger value is refused. A producer scales above its running pod
-	// count only once none of its pods signs with a local KES key.
+	// Replicas is the number of pods. Zero stops every role for maintenance;
+	// wait for its pods to terminate before accessing its data offline.
+	// A block producer may run several pods only when it signs through
+	// spec.blockProducer.signingAgent, where every pod forges and the agent's
+	// one-header-per-slot guard admits the first. That guard needs a Bursa KES
+	// agent of v0.23.0 or later, and every pod must reach one guard. A producer
+	// holding its KES key in a Secret permits at most one pod; larger values
+	// are refused. A producer scales above its running pod count only once
+	// none of its pods signs with a local KES key.
 	// +kubebuilder:default=1
 	// +kubebuilder:validation:Minimum=0
 	// +optional

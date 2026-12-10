@@ -2171,10 +2171,13 @@ func (r *DingoNodeReconciler) updateStatus(
 }
 
 // desiredReplicas returns the StatefulSet replica count. A block producer that
-// holds its KES key in a Secret runs one pod whatever spec.replicas says: two
+// holds its KES key in a Secret runs at most one pod: two
 // would each forge a different block for a slot. One that signs through an
 // agent may run several, because the agent signs one header per slot.
 func desiredReplicas(dn *dingov1alpha1.DingoNode) int32 {
+	if dn.Spec.Replicas != nil && *dn.Spec.Replicas == 0 {
+		return 0
+	}
 	if resources.IsBlockProducer(dn) && !resources.UsesSigningAgent(dn) {
 		return 1
 	}
