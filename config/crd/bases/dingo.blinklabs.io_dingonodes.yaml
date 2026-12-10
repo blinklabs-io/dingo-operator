@@ -1566,6 +1566,22 @@ spec:
                   relayService.hostPort (the container's host port) or relayService.nodePort
                   on a NodePort or LoadBalancer Service.
                 type: object
+              historyExpiry:
+                description: HistoryExpiry drops block bodies older than the stability
+                  window.
+                properties:
+                  enabled:
+                    description: Enabled turns history expiry on.
+                    type: boolean
+                  frequency:
+                    description: |-
+                      Frequency is how often Dingo scans for blocks to expire. Dingo's default
+                      (one hour) applies when unset.
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: frequency requires enabled=true
+                  rule: '!has(self.frequency) || (has(self.enabled) && self.enabled)'
               image:
                 description: ImageSpec configures the Dingo container image.
                 properties:

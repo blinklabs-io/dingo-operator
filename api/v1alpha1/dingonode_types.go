@@ -237,6 +237,37 @@ type MithrilSpec struct {
 	ForceResync bool `json:"forceResync,omitempty"`
 }
 
+// HistoryExpirySpec configures Dingo's local history expiry, which replaces the
+// bodies of blocks older than the ledger's stability window with an expiry
+// marker. The node keeps its ledger state, block indexes, metadata, the
+// outputs that are still unspent and the blocks inside the window, so it
+// validates, follows the chain and forges as before on a fraction of the
+// disk. It can no longer serve the expired blocks: a peer that fetches them
+// is answered with NoBlocks, so a public relay with history expiry does not
+// help peers that sync from far behind the tip.
+//
+// Requires a Dingo image of v0.95.0 or later. The operator sets the same
+// settings on the Mithril bootstrap, which then keeps block bodies where
+// expiry can reach them instead of in immutable chunk files.
+//
+// Dingo refuses history expiry on a volume whose block bodies already moved
+// into the ImmutableDB, which every node without expiry does as it runs, so
+// enabling it on a node with existing data needs mithril.forceResync in the
+// same change. Once a volume has run with expiry, Dingo also refuses to start
+// it with expiry off, since the expired blocks are gone: turning it off again
+// needs a resync too. persistence.size must still cover the Mithril bootstrap
+// peak.
+// +kubebuilder:validation:XValidation:rule="!has(self.frequency) || (has(self.enabled) && self.enabled)",message="frequency requires enabled=true"
+type HistoryExpirySpec struct {
+	// Enabled turns history expiry on.
+	// +optional
+	Enabled bool `json:"enabled,omitempty"`
+	// Frequency is how often Dingo scans for blocks to expire. Dingo's default
+	// (one hour) applies when unset.
+	// +optional
+	Frequency *metav1.Duration `json:"frequency,omitempty"`
+}
+
 // ExternalRelay is a static, non-cluster peer to add to the node topology.
 type ExternalRelay struct {
 	// +kubebuilder:validation:MinLength=1
@@ -919,6 +950,9 @@ type DingoNodeSpec struct {
 	Environment map[string]string `json:"environment,omitempty"`
 	// +optional
 	Mithril MithrilSpec `json:"mithril,omitempty"`
+	// HistoryExpiry drops block bodies older than the stability window.
+	// +optional
+	HistoryExpiry HistoryExpirySpec `json:"historyExpiry,omitempty"`
 	// +optional
 	Topology TopologySpec `json:"topology,omitempty"`
 	// BlockProducer is required when role is blockProducer.
