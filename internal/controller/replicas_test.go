@@ -526,3 +526,42 @@ func TestLocalKeyProducerStopsAndRestarts(t *testing.T) {
 		)
 	}
 }
+
+func TestStoppedProducerObservesWorkloadUntilShutdown(t *testing.T) {
+	t.Parallel()
+	dn := forgerNode("bp", "ns", conflictPoolID, "keys-a", 0)
+	dn.UID = types.UID("uid-bp")
+	dn.Spec.Replicas = new(int32(0))
+	sts := ownedWorkload(dn, dn, conflictPoolID, 1)
+	c := conflictClient(t, dn, sts)
+	r := reconcilerFor(c)
+	r.ForgeStatus = podFetcher{"bp-0": kesScrape(40, 900, 7)}
+	require.False(t, r.refreshForgeStatus(t.Context(), dn))
+	require.Equal(t, int64(40), dn.Status.KES.RemainingPeriods)
+	require.Len(t, dn.Status.Replicas, 1)
+	require.NotNil(t, dn.Status.Replicas[0].TipSlot)
+	require.Equal(t, int64(1040), *dn.Status.Replicas[0].TipSlot)
+	sts.Spec.Replicas = new(int32(0))
+	require.NoError(t, c.Update(t.Context(), sts))
+	sts.Status.Replicas = 1
+	require.NoError(t, c.Status().Update(t.Context(), sts))
+	require.False(t, r.refreshForgeStatus(t.Context(), dn))
+	require.Equal(t, int64(40), dn.Status.KES.RemainingPeriods)
+	sts.Status.Replicas = 0
+	require.NoError(t, c.Status().Update(t.Context(), sts))
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: "bp-0", Namespace: dn.Namespace,
+		Labels: resources.Labels(dn),
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: "apps/v1", Kind: "StatefulSet",
+			Name: sts.Name, UID: sts.UID, Controller: new(true),
+		}},
+	}}
+	require.NoError(t, c.Create(t.Context(), pod))
+	require.False(t, r.refreshForgeStatus(t.Context(), dn))
+	require.Equal(t, int64(40), dn.Status.KES.RemainingPeriods)
+	require.NoError(t, c.Delete(t.Context(), pod))
+	require.False(t, r.refreshForgeStatus(t.Context(), dn))
+	require.Empty(t, dn.Status.Replicas)
+	require.Zero(t, dn.Status.KES.RemainingPeriods)
+}
