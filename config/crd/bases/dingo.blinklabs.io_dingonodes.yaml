@@ -1716,6 +1716,43 @@ spec:
                   relayService.hostPort (the container's host port) or relayService.nodePort
                   on a NodePort or LoadBalancer Service.
                 type: object
+              historyExpiry:
+                description: |-
+                  HistoryExpiry runs Dingo's local history expiry, which replaces the
+                  bodies of blocks older than the ledger's stability window with an expiry
+                  marker. The node keeps its ledger state, block indexes, metadata, the
+                  outputs that are still unspent and the blocks inside the window, so it
+                  validates, follows the chain and forges as before. It can no longer serve
+                  the expired blocks: a peer that fetches them is answered with NoBlocks,
+                  so a public relay with history expiry does not help peers that sync from
+                  far behind the tip.
+
+                  Requires a Dingo image of v0.95.0 or later. The operator sets it on the
+                  Mithril bootstrap as well as the node. spec.environment may restate
+                  DINGO_HISTORY_EXPIRY_* only with values that match this field.
+
+                  Dingo refuses history expiry on a volume whose block bodies already moved
+                  into immutable chunk files, which a node without expiry does as it runs,
+                  so enabling it on a node with existing data needs mithril.forceResync in
+                  the same change, with Mithril enabled. Dingo also records the setting on the volume: setting
+                  enabled back to false leaves expiry running, because Dingo keeps the
+                  recorded value, and only a resync turns it off. persistence.size must
+                  still cover the Mithril bootstrap peak.
+                properties:
+                  enabled:
+                    description: Enabled turns history expiry on.
+                    type: boolean
+                  frequency:
+                    description: |-
+                      Frequency is how often Dingo scans for blocks to expire. Dingo's default
+                      (one hour) applies when unset.
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: frequency requires enabled=true
+                  rule: '!has(self.frequency) || (has(self.enabled) && self.enabled)'
+                - message: frequency must be positive
+                  rule: '!has(self.frequency) || duration(self.frequency) > duration(''0s'')'
               image:
                 description: ImageSpec configures the Dingo container image.
                 properties:
@@ -2442,13 +2479,15 @@ spec:
               replicas:
                 default: 1
                 description: |-
-                  Replicas is the number of pods. A block producer honours it only when it
-                  signs through spec.blockProducer.signingAgent, where every pod forges and
-                  the agent's one-header-per-slot guard admits the first. That guard needs
-                  a Bursa KES agent of v0.23.0 or later, and every pod must reach one
-                  guard. A block producer that holds its KES key in a Secret runs one pod,
-                  and a larger value is refused. A producer scales above its running pod
-                  count only once none of its pods signs with a local KES key.
+                  Replicas is the number of pods. Zero stops every role for maintenance;
+                  wait for its pods to terminate before accessing its data offline.
+                  A block producer may run several pods only when it signs through
+                  spec.blockProducer.signingAgent, where every pod forges and the agent's
+                  one-header-per-slot guard admits the first. That guard needs a Bursa KES
+                  agent of v0.23.0 or later, and every pod must reach one guard. A producer
+                  holding its KES key in a Secret permits at most one pod; larger values
+                  are refused. A producer scales above its running pod count only once
+                  none of its pods signs with a local KES key.
                 format: int32
                 minimum: 0
                 type: integer

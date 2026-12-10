@@ -32,7 +32,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation"
-	"k8s.io/utils/ptr"
 )
 
 const (
@@ -395,6 +394,45 @@ func SupportsMCP(dn *dingov1alpha1.DingoNode) bool {
 	return !ok || major > 0 || minor > 92 || minor == 92 && patch >= 4
 }
 
+// MinHistoryExpiryMinor is the first 0.x release whose history expiry keeps
+// every unspent output readable (blinklabs-io/dingo#6817). It is also the
+// release that moves block bodies into immutable chunk files unless the
+// Mithril bootstrap is told expiry is on.
+const MinHistoryExpiryMinor = 95
+
+// SupportsHistoryExpiry reports whether the selected image can honour
+// spec.historyExpiry. As for SupportsTracing, an image whose version cannot
+// be determined is trusted.
+func SupportsHistoryExpiry(dn *dingov1alpha1.DingoNode) bool {
+	major, minor, _, ok := canonicalImageVersion(dn)
+	return !ok || major > 0 || minor >= MinHistoryExpiryMinor
+}
+
+// historyExpiryEnv returns Dingo's history expiry settings, for the node and
+// for the Mithril bootstrap alike.
+func historyExpiryEnv(dn *dingov1alpha1.DingoNode) []corev1.EnvVar {
+	h := dn.Spec.HistoryExpiry
+	if !h.Enabled {
+		return nil
+	}
+	env := []corev1.EnvVar{
+		{Name: HistoryExpiryEnabledEnv, Value: "true"},
+	}
+	if h.Frequency != nil {
+		env = append(env, corev1.EnvVar{
+			Name:  HistoryExpiryFrequencyEnv,
+			Value: h.Frequency.Duration.String(),
+		})
+	}
+	return env
+}
+
+// Dingo's history expiry settings, which spec.historyExpiry owns.
+const (
+	HistoryExpiryEnabledEnv   = "DINGO_HISTORY_EXPIRY_ENABLED"
+	HistoryExpiryFrequencyEnv = "DINGO_HISTORY_EXPIRY_FREQUENCY"
+)
+
 // DefaultDingoTag is the Dingo image tag used when the spec omits one. It should
 // track a version the operator has been tested against.
 //
@@ -634,6 +672,7 @@ func BuildEnv(dn *dingov1alpha1.DingoNode, opts RenderOptions) []corev1.EnvVar {
 	env = append(env, tracingEnv(dn)...)
 	env = append(env, otlpEnv(dn)...)
 	env = append(env, loggingEnv(dn)...)
+	env = append(env, historyExpiryEnv(dn)...)
 	bp := dn.Spec.BlockProducer
 	// Dingo binds node-to-client to 127.0.0.1:3002 unless told otherwise, so it
 	// is unreachable from outside the pod no matter what the NetworkPolicy
@@ -780,7 +819,7 @@ func podSecurityContext(
 		RunAsUser:           new(int64(uid)),
 		RunAsGroup:          new(int64(gid)),
 		FSGroup:             new(int64(gid)),
-		FSGroupChangePolicy: ptr.To(corev1.FSGroupChangeOnRootMismatch),
+		FSGroupChangePolicy: new(corev1.FSGroupChangeOnRootMismatch),
 		SeccompProfile: &corev1.SeccompProfile{
 			Type: corev1.SeccompProfileTypeRuntimeDefault,
 		},

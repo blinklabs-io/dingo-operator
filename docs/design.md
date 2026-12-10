@@ -165,6 +165,20 @@ name so the topology is never emptied. Unknown refs stay on the headless name.
   container is not rendered. `dingo serve` independently refuses to start
   on an incomplete sync, so a marker bug fails loudly rather than forging on
   partial state.
+- `spec.historyExpiry` (Dingo v0.95.0 or later) is rendered into the Mithril
+  init container as well as the node, unlike `spec.environment`, which
+  reaches only the node. A node with expiry answers NoBlocks for expired
+  blocks, so it cannot serve peers syncing from far behind the tip.
+  `dingo mithril sync` decides from `DINGO_HISTORY_EXPIRY_ENABLED` whether to
+  keep the immutable chunk files, and `dingo serve` refuses history expiry over
+  a database that holds them (its ImmutableDB state record). Expiry set through
+  the environment alone therefore bootstrapped a volume the node then refused,
+  which is why the environment may only restate the field. Dingo latches the
+  setting per volume (`history_expiry_active`). It refuses an explicit off on
+  such a volume, but the operator renders nothing when the field is false, and
+  Dingo adopts the recorded value for a setting it was not given, so the node
+  keeps expiring. The operator neither wipes nor resyncs for
+  either change; `mithril.forceResync` in the same edit does.
 - `persistence.cloneFrom` pre-creates each missing data claim with a CSI
   `dataSource` (claim in the same namespace) before the StatefulSet exists for
   that ordinal, because claim templates are immutable and the StatefulSet
@@ -861,6 +875,12 @@ everything below applies only when `pools` is set (`resources.UsesPoolList`).
 
 ## HA
 
+Set `spec.replicas: 0` to stop a managed node for offline maintenance,
+including a producer with local keys. Wait until all of its pods have
+terminated before accessing the database offline. Keep the DingoNode and
+its controller ownership intact, and restore the desired replica count
+when maintenance finishes. Scaling down retains its PVCs.
+
 - `SingleActive` (default): `replicas: 1` + pod anti-affinity + PDB +
   NetworkPolicy → exactly one forger; rely on reschedule. With one replica the
   PDB blocks every voluntary eviction, so a drain never completes;
@@ -877,7 +897,7 @@ everything below applies only when `pools` is set (`resources.UsesPoolList`).
   ConfigMap is held with the template (`fencesPoolsAgentMove`). The guard is Bursa's (v0.23.0 and
   later), and it holds only when every pod reaches one guard. Anti-affinity is
   preferred, not required, so two pods can share a node. A producer that holds
-  its KES key in a Secret runs one pod, and `validateSpec` refuses a larger
+  its KES key in a Secret runs at most one pod, and `validateSpec` refuses a larger
   `spec.replicas`. `upsertStatefulSet` keeps the live replica count while the
   StatefulSet runs a local-KES template or has a roll unfinished
   (`scaleUpBehindLocalSigner`): a new ordinal would otherwise start beside a
