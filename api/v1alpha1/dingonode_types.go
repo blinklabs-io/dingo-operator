@@ -237,6 +237,20 @@ type MithrilSpec struct {
 	ForceResync bool `json:"forceResync,omitempty"`
 }
 
+// HistoryExpirySpec configures Dingo's local history expiry. See
+// DingoNodeSpec.HistoryExpiry.
+// +kubebuilder:validation:XValidation:rule="!has(self.frequency) || (has(self.enabled) && self.enabled)",message="frequency requires enabled=true"
+// +kubebuilder:validation:XValidation:rule="!has(self.frequency) || duration(self.frequency) > duration('0s')",message="frequency must be positive"
+type HistoryExpirySpec struct {
+	// Enabled turns history expiry on.
+	// +optional
+	Enabled bool `json:"enabled,omitempty"`
+	// Frequency is how often Dingo scans for blocks to expire. Dingo's default
+	// (one hour) applies when unset.
+	// +optional
+	Frequency *metav1.Duration `json:"frequency,omitempty"`
+}
+
 // ExternalRelay is a static, non-cluster peer to add to the node topology.
 type ExternalRelay struct {
 	// +kubebuilder:validation:MinLength=1
@@ -921,6 +935,28 @@ type DingoNodeSpec struct {
 	Environment map[string]string `json:"environment,omitempty"`
 	// +optional
 	Mithril MithrilSpec `json:"mithril,omitempty"`
+	// HistoryExpiry runs Dingo's local history expiry, which replaces the
+	// bodies of blocks older than the ledger's stability window with an expiry
+	// marker. The node keeps its ledger state, block indexes, metadata, the
+	// outputs that are still unspent and the blocks inside the window, so it
+	// validates, follows the chain and forges as before. It can no longer serve
+	// the expired blocks: a peer that fetches them is answered with NoBlocks,
+	// so a public relay with history expiry does not help peers that sync from
+	// far behind the tip.
+	//
+	// Requires a Dingo image of v0.95.0 or later. The operator sets it on the
+	// Mithril bootstrap as well as the node. spec.environment may restate
+	// DINGO_HISTORY_EXPIRY_* only with values that match this field.
+	//
+	// Dingo refuses history expiry on a volume whose block bodies already moved
+	// into immutable chunk files, which a node without expiry does as it runs,
+	// so enabling it on a node with existing data needs mithril.forceResync in
+	// the same change, with Mithril enabled. Dingo also records the setting on the volume: setting
+	// enabled back to false leaves expiry running, because Dingo keeps the
+	// recorded value, and only a resync turns it off. persistence.size must
+	// still cover the Mithril bootstrap peak.
+	// +optional
+	HistoryExpiry HistoryExpirySpec `json:"historyExpiry,omitempty"`
 	// +optional
 	Topology TopologySpec `json:"topology,omitempty"`
 	// BlockProducer is required when role is blockProducer.

@@ -318,6 +318,9 @@ echo "mithril bootstrap complete"
 		},
 		{Name: "DINGO_MITHRIL_VERIFY_CERTS", Value: strconv.FormatBool(verify)},
 	}
+	// dingo mithril sync keeps immutable chunk files unless history expiry is
+	// on, and dingo serve refuses expiry over them.
+	env = append(env, historyExpiryEnv(dn)...)
 	if dn.Spec.NetworkMagic != nil {
 		env = append(
 			env,

@@ -162,6 +162,20 @@ name so the topology is never emptied. Unknown refs stay on the headless name.
   container is not rendered. `dingo serve` independently refuses to start
   on an incomplete sync, so a marker bug fails loudly rather than forging on
   partial state.
+- `spec.historyExpiry` (Dingo v0.95.0 or later) is rendered into the Mithril
+  init container as well as the node, unlike `spec.environment`, which
+  reaches only the node. A node with expiry answers NoBlocks for expired
+  blocks, so it cannot serve peers syncing from far behind the tip.
+  `dingo mithril sync` decides from `DINGO_HISTORY_EXPIRY_ENABLED` whether to
+  keep the immutable chunk files, and `dingo serve` refuses history expiry over
+  a database that holds them (its ImmutableDB state record). Expiry set through
+  the environment alone therefore bootstrapped a volume the node then refused,
+  which is why the environment may only restate the field. Dingo latches the
+  setting per volume (`history_expiry_active`). It refuses an explicit off on
+  such a volume, but the operator renders nothing when the field is false, and
+  Dingo adopts the recorded value for a setting it was not given, so the node
+  keeps expiring. The operator neither wipes nor resyncs for
+  either change; `mithril.forceResync` in the same edit does.
 - `persistence.cloneFrom` pre-creates each missing data claim with a CSI
   `dataSource` (claim in the same namespace) before the StatefulSet exists for
   that ordinal, because claim templates are immutable and the StatefulSet

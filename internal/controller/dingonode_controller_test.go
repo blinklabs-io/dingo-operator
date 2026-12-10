@@ -2194,6 +2194,53 @@ func TestCRDRejectsInvalidTracingAndLogging(t *testing.T) {
 	require.NoError(t, c.Create(ctx, ok))
 }
 
+func TestCRDHistoryExpiryFrequencyRequiresEnabled(t *testing.T) {
+	c, ctx := startEnv(t)
+	createNamespace(t, ctx, c, "history-expiry-ns")
+	frequency := &metav1.Duration{Duration: 30 * time.Minute}
+	node := func(
+		name string,
+		spec dingov1alpha1.HistoryExpirySpec,
+	) *dingov1alpha1.DingoNode {
+		return &dingov1alpha1.DingoNode{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      name,
+				Namespace: "history-expiry-ns",
+			},
+			Spec: dingov1alpha1.DingoNodeSpec{
+				Role:          dingov1alpha1.RoleRelay,
+				Network:       "preview",
+				HistoryExpiry: spec,
+			},
+		}
+	}
+
+	require.ErrorContains(t,
+		c.Create(ctx, node("frequency-only",
+			dingov1alpha1.HistoryExpirySpec{Frequency: frequency})),
+		"frequency requires enabled=true")
+	require.NoError(t, c.Create(ctx, node("enabled-with-frequency",
+		dingov1alpha1.HistoryExpirySpec{Enabled: true, Frequency: frequency})))
+	require.NoError(t, c.Create(ctx, node("unset",
+		dingov1alpha1.HistoryExpirySpec{})))
+	// Dingo refuses a negative frequency at startup, which would crash-loop
+	// the pod instead of failing at admission.
+	require.ErrorContains(t,
+		c.Create(ctx, node("negative-frequency",
+			dingov1alpha1.HistoryExpirySpec{
+				Enabled:   true,
+				Frequency: &metav1.Duration{Duration: -5 * time.Minute},
+			})),
+		"frequency must be positive")
+	require.ErrorContains(t,
+		c.Create(ctx, node("zero-frequency",
+			dingov1alpha1.HistoryExpirySpec{
+				Enabled:   true,
+				Frequency: &metav1.Duration{},
+			})),
+		"frequency must be positive")
+}
+
 func TestReconcileKeepsLegacyDataVolumeName(t *testing.T) {
 	t.Parallel()
 	scheme := runtime.NewScheme()
