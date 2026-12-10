@@ -120,6 +120,73 @@ func blockfrostHostRefused(dn *dingov1alpha1.DingoNode) bool {
 	return mode != "server"
 }
 
+// WithServedAPIPorts returns dn with each API listener at the port the live
+// pod template serves, for the Services and the policy to follow while the
+// template is held: a spec port change the pod does not run yet must not point
+// one listener's peers at another listener's port. It returns dn itself when
+// the ports already match or the template has no node container.
+func WithServedAPIPorts(
+	dn *dingov1alpha1.DingoNode,
+	tmpl corev1.PodTemplateSpec,
+) *dingov1alpha1.DingoNode {
+	var env map[string]string
+	for _, c := range tmpl.Spec.Containers {
+		if c.Name == containerName {
+			env = make(map[string]string, len(c.Env))
+			for _, e := range c.Env {
+				env[e.Name] = e.Value
+			}
+		}
+	}
+	if env == nil {
+		return dn
+	}
+	apis := dingov1alpha1.APISpec{}
+	if dn.Spec.APIs != nil {
+		apis = *dn.Spec.APIs
+	}
+	changed := false
+	for _, l := range apiListeners(dn) {
+		var live int32
+		for _, key := range l.portEnvs {
+			if value, ok := env[key]; ok {
+				if n, err := strconv.ParseInt(value, 10, 32); err == nil &&
+					n >= 0 && n <= 65535 {
+					live = int32(n)
+				}
+				break
+			}
+		}
+		if live == l.port {
+			continue
+		}
+		changed = true
+		switch l.name {
+		case "utxorpc":
+			apis.UTxORPC = live
+		case "blockfrost":
+			apis.Blockfrost = live
+		case "mesh":
+			apis.Mesh = live
+		case "kupo":
+			apis.Kupo = live
+		case "bark":
+			apis.Bark = live
+		case "midnight":
+			apis.Midnight = live
+		case "mcp":
+			apis.MCP = live
+		}
+	}
+	if !changed {
+		return dn
+	}
+	// A shallow copy suffices: the builders only read the spec.
+	served := *dn
+	served.Spec.APIs = &apis
+	return &served
+}
+
 // MCPEnabled reports whether the node serves the MCP API, from spec.apis.mcp
 // or, without spec.apis, from its port in the environment.
 func MCPEnabled(dn *dingov1alpha1.DingoNode) bool {

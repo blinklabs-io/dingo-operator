@@ -836,3 +836,37 @@ func TestAPIMCPNotRenderedWhenDisabled(t *testing.T) {
 	assert.NotContains(t, env, "DINGO_MCP_PORT")
 	assert.NotContains(t, env, "DINGO_PLUGINS_API_MCP_CONFIG_HOST")
 }
+
+// TestServedAPIPortsFollowTheLiveTemplate pins that, while a pod template is
+// held, the API ports the Services and policy use are the ones the running pod
+// serves. Moving Bark off 3003 and giving that port to UTxO RPC must not admit
+// API clients to the Bark listener the held pod still runs there.
+func TestServedAPIPortsFollowTheLiveTemplate(t *testing.T) {
+	t.Parallel()
+	dn := apiNode()
+	live := BuildStatefulSet(dn, RenderOptions{}).Spec.Template
+
+	moved := apiNode()
+	moved.Spec.APIs.Bark = 3004
+	moved.Spec.APIs.UTxORPC = 3003
+	moved.Spec.APIs.MCP = 0
+	served := WithServedAPIPorts(moved, live)
+
+	policy := BuildNetworkPolicy(served)
+	rules := rulesForPort(policy, 3003)
+	require.Len(t, rules, 1)
+	assert.Equal(t, labelledClientPeers(BarkAccessLabel), rules[0].From)
+	assert.Empty(t, rulesForPort(policy, 3004))
+	assert.Len(t, rulesForPort(policy, 9090), 1)
+	assert.Len(t, rulesForPort(policy, 8088), 1)
+	assert.Equal(t, int32(3004), moved.Spec.APIs.Bark, "spec is not mutated")
+
+	t.Run("an unchanged template keeps the node", func(t *testing.T) {
+		t.Parallel()
+		assert.Same(t, dn, WithServedAPIPorts(dn, live))
+	})
+	t.Run("a template without the container keeps the node", func(t *testing.T) {
+		t.Parallel()
+		assert.Same(t, moved, WithServedAPIPorts(moved, corev1.PodTemplateSpec{}))
+	})
+}
