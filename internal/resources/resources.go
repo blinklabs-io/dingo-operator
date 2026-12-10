@@ -32,7 +32,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation"
-	"k8s.io/utils/ptr"
 )
 
 const (
@@ -767,7 +766,7 @@ func podSecurityContext(
 		RunAsUser:           new(int64(uid)),
 		RunAsGroup:          new(int64(gid)),
 		FSGroup:             new(int64(gid)),
-		FSGroupChangePolicy: ptr.To(corev1.FSGroupChangeOnRootMismatch),
+		FSGroupChangePolicy: new(corev1.FSGroupChangeOnRootMismatch),
 		SeccompProfile: &corev1.SeccompProfile{
 			Type: corev1.SeccompProfileTypeRuntimeDefault,
 		},

@@ -106,6 +106,7 @@ func TestValidateSpecProducerReplicas(t *testing.T) {
 		dn      *dingov1alpha1.DingoNode
 		wantErr bool
 	}{
+		{"key file producer, stopped", keyFile(0), false},
 		{"key file producer, one pod", keyFile(1), false},
 		{"key file producer, two pods", keyFile(2), true},
 		{"agent producer, two pods", agentProducer(2), false},
@@ -488,4 +489,79 @@ func TestUpsertStatefulSetScalesRollingRelay(t *testing.T) {
 	))
 	require.NotNil(t, got.Spec.Replicas)
 	assert.Equal(t, int32(3), *got.Spec.Replicas)
+}
+
+func TestLocalKeyProducerStopsAndRestarts(t *testing.T) {
+	t.Parallel()
+	dn := forgerNode("bp", "ns", conflictPoolID, "keys-a", 0)
+	dn.UID = types.UID("uid-bp")
+	sts := ownedWorkload(dn, dn, conflictPoolID, 1)
+	c := conflictClient(t, dn, sts)
+	r := reconcilerFor(c)
+	for _, count := range []int32{0, 0, 1} {
+		dn.Spec.Replicas = new(count)
+		require.NoError(t, validateSpec(dn))
+		_, err := r.upsertStatefulSet(
+			t.Context(),
+			dn,
+			resources.RenderOptions{
+				Replicas:  desiredReplicas(dn),
+				MountKeys: true,
+			},
+			false,
+		)
+		require.NoError(t, err)
+		var got appsv1.StatefulSet
+		require.NoError(
+			t,
+			c.Get(t.Context(), client.ObjectKeyFromObject(dn), &got),
+		)
+		require.NotNil(t, got.Spec.Replicas)
+		require.Equal(t, count, *got.Spec.Replicas)
+		require.True(t, metav1.IsControlledBy(&got, dn))
+		require.Equal(
+			t,
+			sts.Spec.VolumeClaimTemplates,
+			got.Spec.VolumeClaimTemplates,
+		)
+	}
+}
+
+func TestStoppedProducerObservesWorkloadUntilShutdown(t *testing.T) {
+	t.Parallel()
+	dn := forgerNode("bp", "ns", conflictPoolID, "keys-a", 0)
+	dn.UID = types.UID("uid-bp")
+	dn.Spec.Replicas = new(int32(0))
+	sts := ownedWorkload(dn, dn, conflictPoolID, 1)
+	c := conflictClient(t, dn, sts)
+	r := reconcilerFor(c)
+	r.ForgeStatus = podFetcher{"bp-0": kesScrape(40, 900, 7)}
+	require.False(t, r.refreshForgeStatus(t.Context(), dn))
+	require.Equal(t, int64(40), dn.Status.KES.RemainingPeriods)
+	require.Len(t, dn.Status.Replicas, 1)
+	require.NotNil(t, dn.Status.Replicas[0].TipSlot)
+	require.Equal(t, int64(1040), *dn.Status.Replicas[0].TipSlot)
+	sts.Spec.Replicas = new(int32(0))
+	require.NoError(t, c.Update(t.Context(), sts))
+	sts.Status.Replicas = 1
+	require.NoError(t, c.Status().Update(t.Context(), sts))
+	require.False(t, r.refreshForgeStatus(t.Context(), dn))
+	require.Equal(t, int64(40), dn.Status.KES.RemainingPeriods)
+	sts.Status.Replicas = 0
+	require.NoError(t, c.Status().Update(t.Context(), sts))
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: "bp-0", Namespace: dn.Namespace,
+		Labels: resources.Labels(dn),
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: "apps/v1", Kind: "StatefulSet",
+			Name: sts.Name, UID: sts.UID, Controller: new(true),
+		}},
+	}}
+	require.NoError(t, c.Create(t.Context(), pod))
+	require.False(t, r.refreshForgeStatus(t.Context(), dn))
+	require.Equal(t, int64(40), dn.Status.KES.RemainingPeriods)
+	require.NoError(t, c.Delete(t.Context(), pod))
+	require.False(t, r.refreshForgeStatus(t.Context(), dn))
+	require.Empty(t, dn.Status.Replicas)
+	require.Zero(t, dn.Status.KES.RemainingPeriods)
 }

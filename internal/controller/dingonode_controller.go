@@ -1294,6 +1294,45 @@ func (r *DingoNodeReconciler) refreshForgeStatus(
 	r.setKESObserved(client.ObjectKeyFromObject(dn), nil)
 	bp := dn.Spec.BlockProducer
 	isBP := bp != nil
+	if desiredReplicas(dn) == 0 && r.Client != nil {
+		sts := &appsv1.StatefulSet{}
+		err := r.Get(ctx, client.ObjectKeyFromObject(dn), sts)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return false
+		}
+		if err == nil && metav1.IsControlledBy(sts, dn) {
+			replicas := sts.Status.Replicas
+			if sts.Spec.Replicas != nil {
+				replicas = max(replicas, *sts.Spec.Replicas)
+			}
+			if replicas == 0 {
+				pods := &corev1.PodList{}
+				if err := r.List(ctx, pods,
+					client.InNamespace(dn.Namespace),
+					client.MatchingLabels(resources.Labels(dn)),
+				); err != nil {
+					return false
+				}
+				for _, pod := range pods.Items {
+					if metav1.IsControlledBy(&pod, sts) &&
+						pod.Status.Phase != corev1.PodSucceeded &&
+						pod.Status.Phase != corev1.PodFailed {
+						replicas++
+					}
+				}
+			}
+			if replicas > 0 {
+				// A desired stop is not evidence of shutdown. Observe the
+				// retained workload without permitting another rotation.
+				observed := new(dingov1alpha1.DingoNode)
+				dn.DeepCopyInto(observed)
+				observed.Spec.Replicas = new(replicas)
+				r.refreshForgeStatus(ctx, observed)
+				dn.Status = observed.Status
+				return false
+			}
+		}
+	}
 	if desiredReplicas(dn) == 0 {
 		// No replica remains, so the removed replicas' divergence state no
 		// longer applies.
@@ -1849,6 +1888,12 @@ func (r *DingoNodeReconciler) refreshOnChainCounter(
 	if r.OnChain == nil || bp == nil {
 		return
 	}
+	if desiredReplicas(dn) == 0 {
+		r.forgetOnChainAttempt(client.ObjectKeyFromObject(dn))
+		r.setOnChainUnavailable(dn, "NoReplicas",
+			"no pods are desired; on-chain queries resume when scaled up")
+		return
+	}
 	// Node-to-client is off by default (Dingo binds it to loopback), so there is
 	// nothing to query. Report it as an explicit Disabled rather than removing
 	// the condition: an absent condition is indistinguishable from a feature
@@ -1984,7 +2029,7 @@ func (r *DingoNodeReconciler) refreshOnChainCounter(
 // same on every pod except that one still catching up reports an older counter,
 // so every pod is asked and the highest answer is kept.
 func onChainAddresses(dn *dingov1alpha1.DingoNode) []string {
-	replicas := max(desiredReplicas(dn), 1)
+	replicas := desiredReplicas(dn)
 	addrs := make([]string, 0, replicas)
 	for ordinal := range replicas {
 		addrs = append(addrs, net.JoinHostPort(
@@ -2171,10 +2216,13 @@ func (r *DingoNodeReconciler) updateStatus(
 }
 
 // desiredReplicas returns the StatefulSet replica count. A block producer that
-// holds its KES key in a Secret runs one pod whatever spec.replicas says: two
+// holds its KES key in a Secret runs at most one pod: two
 // would each forge a different block for a slot. One that signs through an
 // agent may run several, because the agent signs one header per slot.
 func desiredReplicas(dn *dingov1alpha1.DingoNode) int32 {
+	if dn.Spec.Replicas != nil && *dn.Spec.Replicas == 0 {
+		return 0
+	}
 	if resources.IsBlockProducer(dn) && !resources.UsesSigningAgent(dn) {
 		return 1
 	}

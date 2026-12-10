@@ -858,6 +858,12 @@ everything below applies only when `pools` is set (`resources.UsesPoolList`).
 
 ## HA
 
+Set `spec.replicas: 0` to stop a managed node for offline maintenance,
+including a producer with local keys. Wait until all of its pods have
+terminated before accessing the database offline. Keep the DingoNode and
+its controller ownership intact, and restore the desired replica count
+when maintenance finishes. Scaling down retains its PVCs.
+
 - `SingleActive` (default): `replicas: 1` + pod anti-affinity + PDB +
   NetworkPolicy → exactly one forger; rely on reschedule. With one replica the
   PDB blocks every voluntary eviction, so a drain never completes;
@@ -874,7 +880,7 @@ everything below applies only when `pools` is set (`resources.UsesPoolList`).
   ConfigMap is held with the template (`fencesPoolsAgentMove`). The guard is Bursa's (v0.23.0 and
   later), and it holds only when every pod reaches one guard. Anti-affinity is
   preferred, not required, so two pods can share a node. A producer that holds
-  its KES key in a Secret runs one pod, and `validateSpec` refuses a larger
+  its KES key in a Secret runs at most one pod, and `validateSpec` refuses a larger
   `spec.replicas`. `upsertStatefulSet` keeps the live replica count while the
   StatefulSet runs a local-KES template or has a roll unfinished
   (`scaleUpBehindLocalSigner`): a new ordinal would otherwise start beside a
