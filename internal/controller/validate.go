@@ -26,6 +26,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	dingov1alpha1 "github.com/blinklabs-io/dingo-operator/api/v1alpha1"
 	"github.com/blinklabs-io/dingo-operator/internal/resources"
@@ -63,6 +64,13 @@ func validateSpec(dn *dingov1alpha1.DingoNode) error {
 	if dn.Spec.Image.CapabilityVersion != "" && dn.Spec.Image.Digest == "" {
 		return errors.New(
 			"spec.image.capabilityVersion requires spec.image.digest",
+		)
+	}
+	if dn.Spec.Image.AllowDowngradeFrom != "" &&
+		dn.Spec.Image.CapabilityVersion == "" {
+		return errors.New(
+			"spec.image.allowDowngradeFrom requires " +
+				"spec.image.capabilityVersion",
 		)
 	}
 	if dn.Spec.Network == "custom" && dn.Spec.NetworkMagic == nil {
@@ -111,6 +119,16 @@ func validateSpec(dn *dingov1alpha1.DingoNode) error {
 		)
 	}
 
+	// The operator binds MCP on all interfaces, which earlier images refuse
+	// without an auth token and server TLS. The port may come from
+	// spec.apis.mcp or, without spec.apis, from the environment.
+	if resources.MCPEnabled(dn) && !resources.SupportsMCP(dn) {
+		return fmt.Errorf(
+			"the MCP API requires a Dingo image of v%s or later; set %s",
+			resources.MinMCPVersion,
+			imageVersionField(dn),
+		)
+	}
 	// An image that predates the tracing options would ignore them, leaving a
 	// node that reports tracing as configured while exporting nothing.
 	if dn.Spec.Tracing.Enabled && !resources.SupportsTracing(dn) {
@@ -118,6 +136,23 @@ func validateSpec(dn *dingov1alpha1.DingoNode) error {
 			"spec.tracing requires a Dingo image of v0.82.0 or later; set %s",
 			imageVersionField(dn),
 		)
+	}
+
+	// Expiry on an older image can drop outputs that are still unspent
+	// (blinklabs-io/dingo#6817).
+	if dn.Spec.HistoryExpiry.Enabled && !resources.SupportsHistoryExpiry(dn) {
+		return fmt.Errorf(
+			"spec.historyExpiry requires a Dingo image of v0.%d.0 or later; "+
+				"set %s",
+			resources.MinHistoryExpiryMinor,
+			imageVersionField(dn),
+		)
+	}
+	if err := validateHistoryExpiryEnv(dn); err != nil {
+		return err
+	}
+	if err := resources.ValidateSpecEnv(dn); err != nil {
+		return err
 	}
 
 	if resources.UsesObservabilityExport(dn) &&
@@ -661,4 +696,60 @@ func checksumData(data map[string][]byte) string {
 		writeField(data[k])
 	}
 	return checksum(b.String())
+}
+
+// validateHistoryExpiryEnv rejects history expiry settings in spec.environment
+// that disagree with spec.historyExpiry. The environment reaches only the node
+// container, not the Mithril bootstrap, so a setting made there alone leaves
+// the bootstrap keeping immutable chunk files that the node then refuses to
+// expire. Restating the field's value is harmless. Values are compared as Dingo
+// parses them (strconv.ParseBool, time.ParseDuration). Images before v0.95.0
+// are exempt: their bootstrap writes no chunk files, so expiry set in the
+// environment alone works there.
+// historyExpiryEnvNames returns the two names Dingo reads a history expiry
+// setting from: the bare name and the one nested under its config section.
+func historyExpiryEnvNames(name string) []string {
+	return []string{name, "CARDANO_HISTORYEXPIRY_" + name}
+}
+
+func validateHistoryExpiryEnv(dn *dingov1alpha1.DingoNode) error {
+	if !resources.SupportsHistoryExpiry(dn) {
+		return nil
+	}
+	h := dn.Spec.HistoryExpiry
+	mismatch := func(key string) error {
+		return fmt.Errorf(
+			"spec.environment %s is managed by the operator and must match "+
+				"spec.historyExpiry or be unset",
+			key,
+		)
+	}
+	// Dingo also reads each setting under its nested prefixed name, which
+	// takes precedence over the bare name.
+	enabledNames := historyExpiryEnvNames(resources.HistoryExpiryEnabledEnv)
+	for _, key := range enabledNames {
+		value, ok := dn.Spec.Environment[key]
+		if !ok {
+			continue
+		}
+		enabled, err := strconv.ParseBool(value)
+		if err != nil || enabled != h.Enabled {
+			return mismatch(key)
+		}
+	}
+	frequencyNames := historyExpiryEnvNames(
+		resources.HistoryExpiryFrequencyEnv,
+	)
+	for _, key := range frequencyNames {
+		value, ok := dn.Spec.Environment[key]
+		if !ok {
+			continue
+		}
+		frequency, err := time.ParseDuration(value)
+		if err != nil || h.Frequency == nil ||
+			frequency != h.Frequency.Duration {
+			return mismatch(key)
+		}
+	}
+	return nil
 }

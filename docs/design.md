@@ -18,7 +18,10 @@ cert-manager).
 Block producers admit node-to-node ingress from same-namespace
 `topology.relayRefs` and the standard NetworkPolicy peers in
 `relayService.ingressFrom`. Relays keep unrestricted node-to-node ingress when
-that list is empty. Node-to-client, API, and metrics grants remain separate.
+that list is empty. Node-to-client, API, Bark and metrics grants remain
+separate. Bark has its own peers (`apis.barkIngressFrom`, else the
+`dingo.blinklabs.io/bark` label) because its port carries node management
+services; NetworkPolicy rules are per port, so this needs no second Service.
 
 A `relayRefs` entry naming a DingoNode renders one access point per pod
 (`<ref>-<i>.<ref>-headless`, `i < desiredReplicas`), not the headless name: a
@@ -162,6 +165,31 @@ name so the topology is never emptied. Unknown refs stay on the headless name.
   container is not rendered. `dingo serve` independently refuses to start
   on an incomplete sync, so a marker bug fails loudly rather than forging on
   partial state.
+- `spec.historyExpiry` (Dingo v0.95.0 or later) is rendered into the Mithril
+  init container as well as the node, unlike `spec.environment`, which
+  reaches only the node. A node with expiry answers NoBlocks for expired
+  blocks, so it cannot serve peers syncing from far behind the tip.
+  `dingo mithril sync` decides from `DINGO_HISTORY_EXPIRY_ENABLED` whether to
+  keep the immutable chunk files, and `dingo serve` refuses history expiry over
+  a database that holds them (its ImmutableDB state record). Expiry set through
+  the environment alone therefore bootstrapped a volume the node then refused,
+  which is why the environment may only restate the field. Dingo latches the
+  setting per volume (`history_expiry_active`). It refuses an explicit off on
+  such a volume, but the operator renders nothing when the field is false, and
+  Dingo adopts the recorded value for a setting it was not given, so the node
+  keeps expiring. The operator neither wipes nor resyncs for
+  either change; `mithril.forceResync` in the same edit does.
+- `persistence.cloneFrom` pre-creates each missing data claim with a CSI
+  `dataSource` (claim in the same namespace) before the StatefulSet exists for
+  that ordinal, because claim templates are immutable and the StatefulSet
+  binds to a claim by name. Source checks run only while a claim is missing; a
+  refused source holds the StatefulSet's replicas at the ordinals that have a
+  claim rather than letting an empty claim start a full resync. A source in
+  use is refused, not stopped, and so is one of the node's own claims, which
+  its lower ordinals would mount again before the clone is taken. A source
+  whose volume is not from the CSI driver of its storage class is refused too,
+  since a non-CSI provisioner ignores the `dataSource` and binds an empty
+  volume. Details: README "Bootstrap from an existing volume".
 - A Mithril bootstrap peaks at roughly twice the node's steady-state disk.
   `dingo mithril sync` keeps the compressed immutable archives and the extracted
   chain on the data volume simultaneously, reclaiming the archives only once the
@@ -193,6 +221,60 @@ name so the topology is never emptied. Unknown refs stay on the headless name.
     (`internal/resources/resources.go`) is therefore held at 0.68.0 or later —
     a `DingoNode` that omits `spec.image.tag` gets that value. A spec that
     *pins* an older tag is still exposed.
+
+## Image downgrade guard
+
+Dingo migrates its metadata schema forward when it opens a volume an earlier
+release wrote, and the migration has no reverse. The schema version is internal
+to Dingo, so the operator tracks the release instead:
+`status.image.highestCapabilityVersion` is the highest
+`spec.image.capabilityVersion` whose pod template has been applied to the
+data volume's StatefulSet. It is in status, so it survives an operator restart.
+
+- The operator records on the StatefulSet, in the
+  `dingo.blinklabs.io/capability-version` annotation, the `capabilityVersion`
+  each pod template it applies was rendered for. The annotation is object
+  metadata, so writing it rolls no pod, and a held template keeps the
+  annotation of the template it holds.
+- The mark is raised from that annotation as soon as a template above it is
+  applied, at the start of each reconcile and again after resources are
+  applied, whether or not the rollout becomes Ready: a release can migrate the
+  schema and then fail readiness, and the operator cannot see that migration.
+  Going back after such a rollout needs `spec.image.allowDowngradeFrom`.
+  Reading it from the StatefulSet rather than the spec means a spec edited, or
+  a status write not yet visible, before the next reconcile still counts the
+  applied version. A StatefulSet written before the annotation existed is
+  judged by the spec until its next template write: it counts only while its
+  Dingo container uses the image the spec renders.
+- While `spec.image.capabilityVersion` is lower than the mark, or does not
+  parse while a mark exists, the reconcile is refused: `Degraded=True` and
+  `Ready=False` with reason `ImageDowngradeRefused`, the message naming both
+  versions. The check runs after duplicate-forger fencing, which other nodes
+  rely on this node to apply to itself. The pod template is held; the
+  StatefulSet is scaled to zero only when that fencing requires it, or when the
+  keys Secret no longer matches the pool the held template records, as for an
+  invalid spec.
+- `spec.image.allowDowngradeFrom` accepts lower images while it equals the
+  mark (the refusal message names it). Until the node is Ready on one, any
+  number of lower images may be requested. Once it is, the mark drops to that
+  image's version and the field stops matching, whether or not it is still set.
+  A version that does not parse never becomes the mark, so it leaves the mark
+  where it was; the StatefulSet Ready on exactly that image and version is not
+  refused, so the field may still be removed. Remove it then: left in place,
+  it matches again if a later upgrade returns the mark to that version.
+- Images without a declared `capabilityVersion` (tag-only, or legacy digest and
+  tag pairs) are never refused and never set the mark, because the operator
+  has no version to order. Switching a node from a declared version to a
+  tag-only image is therefore not guarded.
+- Versions are compared by semantic version precedence; a leading `v` is
+  ignored, a pre-release sorts below its release, and a numeric pre-release
+  identifier sorts below an alphanumeric one. A value that does not parse as a
+  semantic version, which the CRD pattern admits in some forms, never becomes
+  the mark.
+- The mark belongs to the `DingoNode`, not the volume. A `DingoNode` deleted
+  and recreated over a retained claim starts without one; the first
+  digest-pinned image with a parseable `capabilityVersion` applied to it sets
+  the mark.
 
 ## OpCert rotation state machine (block producers)
 
@@ -793,6 +875,12 @@ everything below applies only when `pools` is set (`resources.UsesPoolList`).
 
 ## HA
 
+Set `spec.replicas: 0` to stop a managed node for offline maintenance,
+including a producer with local keys. Wait until all of its pods have
+terminated before accessing the database offline. Keep the DingoNode and
+its controller ownership intact, and restore the desired replica count
+when maintenance finishes. Scaling down retains its PVCs.
+
 - `SingleActive` (default): `replicas: 1` + pod anti-affinity + PDB +
   NetworkPolicy → exactly one forger; rely on reschedule. With one replica the
   PDB blocks every voluntary eviction, so a drain never completes;
@@ -809,7 +897,7 @@ everything below applies only when `pools` is set (`resources.UsesPoolList`).
   ConfigMap is held with the template (`fencesPoolsAgentMove`). The guard is Bursa's (v0.23.0 and
   later), and it holds only when every pod reaches one guard. Anti-affinity is
   preferred, not required, so two pods can share a node. A producer that holds
-  its KES key in a Secret runs one pod, and `validateSpec` refuses a larger
+  its KES key in a Secret runs at most one pod, and `validateSpec` refuses a larger
   `spec.replicas`. `upsertStatefulSet` keeps the live replica count while the
   StatefulSet runs a local-KES template or has a roll unfinished
   (`scaleUpBehindLocalSigner`): a new ordinal would otherwise start beside a

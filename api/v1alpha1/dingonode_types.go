@@ -33,7 +33,8 @@ const (
 )
 
 // StorageMode selects how much data Dingo persists. "core" is sufficient for
-// relays and block producers; "api" is only needed to serve Blockfrost/UTxORPC.
+// relays, block producers, UTxO RPC and Bark; "api" is needed to serve
+// Blockfrost, Kupo, Mesh or Midnight.
 // +kubebuilder:validation:Enum=core;api
 type StorageMode string
 
@@ -104,6 +105,7 @@ const (
 
 // ImageSpec configures the Dingo container image.
 // +kubebuilder:validation:XValidation:rule="!has(self.capabilityVersion) || has(self.digest)",message="capabilityVersion requires digest"
+// +kubebuilder:validation:XValidation:rule="!has(self.allowDowngradeFrom) || has(self.capabilityVersion)",message="allowDowngradeFrom requires capabilityVersion"
 // +kubebuilder:validation:XValidation:rule="!has(self.digest) || has(self.capabilityVersion) || (oldSelf.hasValue() && !has(oldSelf.value().capabilityVersion) && has(oldSelf.value().digest) && oldSelf.value().digest == self.digest && has(oldSelf.value().tag) && has(self.tag) && oldSelf.value().tag == self.tag)",message="capabilityVersion is required for a new digest, a digest or tag change, or once declared",optionalOldSelf=true
 type ImageSpec struct {
 	// +kubebuilder:default="ghcr.io/blinklabs-io/dingo"
@@ -125,6 +127,23 @@ type ImageSpec struct {
 	// +kubebuilder:validation:Pattern=`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`
 	// +optional
 	CapabilityVersion string `json:"capabilityVersion,omitempty"`
+	// AllowDowngradeFrom lets capabilityVersion be lower than
+	// status.image.highestCapabilityVersion, or not parse as a semantic
+	// version, but only while that status value equals this one. Dingo
+	// migrates its database forward when it opens a volume an earlier release
+	// wrote, and the migration has no reverse, so the operator refuses to roll
+	// an image that declares an earlier version than one already rolled out
+	// against the volume. Set this to the highest version named in the
+	// refusal after restoring an older volume, or when the schema is known to
+	// be compatible. Until the node is Ready on a lower image, further lower
+	// images are accepted; once it is, the status value drops to that image's
+	// version and this field stops matching. Remove it then: left in place, it
+	// matches again if a later upgrade returns the status value to it. Images
+	// without a capabilityVersion are never refused.
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`
+	// +optional
+	AllowDowngradeFrom string `json:"allowDowngradeFrom,omitempty"`
 	// +kubebuilder:validation:Enum=Always;IfNotPresent;Never
 	// +kubebuilder:default=IfNotPresent
 	// +optional
@@ -164,6 +183,34 @@ type PersistenceSpec struct {
 	// +kubebuilder:default="ReadWriteOnce"
 	// +optional
 	AccessMode corev1.PersistentVolumeAccessMode `json:"accessMode,omitempty"`
+	// CloneFrom bootstraps the data volume by CSI volume cloning from an
+	// existing, synced data claim instead of a full sync. Unset, the node
+	// bootstraps as before.
+	//
+	// The operator creates a data claim whose dataSource is the source claim
+	// only for an ordinal that has no claim yet. It never changes an existing
+	// claim, never touches the source, and never starts a full resync in place
+	// of a refused clone: while the source is refused, the node is not scaled
+	// onto the ordinals that lack a claim and the DataCloneReady condition
+	// names the reason. Only the data claim is cloned; signing keys live in
+	// Secrets and memory-backed volumes and are not part of it.
+	// +optional
+	CloneFrom *VolumeCloneSource `json:"cloneFrom,omitempty"`
+}
+
+// VolumeCloneSource names the claim a new data volume is cloned from.
+type VolumeCloneSource struct {
+	// ClaimName of the source data claim in the DingoNode's namespace. It must
+	// be Bound, carry the same cardano_network and dingo.blinklabs.io/
+	// storage-mode labels as this node's data claims, use the storage class of
+	// the new claim, have a capacity no larger than persistence.size, be a volume
+	// of the CSI driver that class names, be reachable under spec.nodeSelector,
+	// not be one of this node's own data claims, and not be mounted by a
+	// running pod: stop the node that uses it first.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	ClaimName string `json:"claimName"`
 }
 
 // MithrilSpec configures fast bootstrap via "dingo mithril sync".
@@ -189,6 +236,20 @@ type MithrilSpec struct {
 	// Mithril init container, which is not rendered otherwise.
 	// +optional
 	ForceResync bool `json:"forceResync,omitempty"`
+}
+
+// HistoryExpirySpec configures Dingo's local history expiry. See
+// DingoNodeSpec.HistoryExpiry.
+// +kubebuilder:validation:XValidation:rule="!has(self.frequency) || (has(self.enabled) && self.enabled)",message="frequency requires enabled=true"
+// +kubebuilder:validation:XValidation:rule="!has(self.frequency) || duration(self.frequency) > duration('0s')",message="frequency must be positive"
+type HistoryExpirySpec struct {
+	// Enabled turns history expiry on.
+	// +optional
+	Enabled bool `json:"enabled,omitempty"`
+	// Frequency is how often Dingo scans for blocks to expire. Dingo's default
+	// (one hour) applies when unset.
+	// +optional
+	Frequency *metav1.Duration `json:"frequency,omitempty"`
 }
 
 // ExternalRelay is a static, non-cluster peer to add to the node topology.
@@ -590,8 +651,9 @@ type RelayServiceSpec struct {
 	IngressFrom []networkingv1.NetworkPolicyPeer `json:"ingressFrom,omitempty"`
 }
 
-// APISpec configures API listeners and their cluster access. API listeners
-// require storageMode=api. Ports also configure the container and Services.
+// APISpec configures API listeners and their cluster access. Blockfrost, Kupo,
+// Mesh and Midnight require storageMode=api; UTxO RPC and Bark also run in
+// core mode. Ports also configure the container and Services.
 type APISpec struct {
 	// UTxORPC is the listener port; zero disables it.
 	// +kubebuilder:validation:Minimum=0
@@ -623,12 +685,27 @@ type APISpec struct {
 	// +kubebuilder:validation:Maximum=65535
 	// +optional
 	Midnight int32 `json:"midnight,omitempty"`
+	// MCP is the Model Context Protocol listener port; zero disables it.
+	// Requires a Dingo image of v0.92.4 or later. The operator binds it on
+	// all interfaces, where Dingo's own default is loopback.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=65535
+	// +optional
+	MCP int32 `json:"mcp,omitempty"`
 	// IngressFrom grants access to enabled API ports using standard NetworkPolicy
 	// peers. When empty, only clients labelled dingo.blinklabs.io/api=allowed
 	// are admitted; cross-namespace clients must label their namespace too.
-	// This does not grant node-to-client, metrics, or relay access.
+	// This does not grant Bark, node-to-client, metrics, or relay access.
 	// +optional
 	IngressFrom []networkingv1.NetworkPolicyPeer `json:"ingressFrom,omitempty"`
+	// BarkIngressFrom grants access to the Bark port using standard
+	// NetworkPolicy peers. Bark serves node management services alongside
+	// ArchiveService and is meant to stay private, so it never shares the
+	// other APIs' peers. When empty, only clients labelled
+	// dingo.blinklabs.io/bark=allowed are admitted; cross-namespace clients
+	// must label their namespace too.
+	// +optional
+	BarkIngressFrom []networkingv1.NetworkPolicyPeer `json:"barkIngressFrom,omitempty"`
 	// UTxORPCTLSSecretRef mounts tls.crt and tls.key from a TLS Secret for UTxORPC.
 	// The Secret is mounted read-only and its contents never enter environment variables.
 	// +kubebuilder:validation:MaxLength=253
@@ -779,13 +856,15 @@ type DingoNodeSpec struct {
 	ConfigRef string `json:"configRef,omitempty"`
 	// +optional
 	Image ImageSpec `json:"image,omitempty"`
-	// Replicas is the number of pods. A block producer honours it only when it
-	// signs through spec.blockProducer.signingAgent, where every pod forges and
-	// the agent's one-header-per-slot guard admits the first. That guard needs
-	// a Bursa KES agent of v0.23.0 or later, and every pod must reach one
-	// guard. A block producer that holds its KES key in a Secret runs one pod,
-	// and a larger value is refused. A producer scales above its running pod
-	// count only once none of its pods signs with a local KES key.
+	// Replicas is the number of pods. Zero stops every role for maintenance;
+	// wait for its pods to terminate before accessing its data offline.
+	// A block producer may run several pods only when it signs through
+	// spec.blockProducer.signingAgent, where every pod forges and the agent's
+	// one-header-per-slot guard admits the first. That guard needs a Bursa KES
+	// agent of v0.23.0 or later, and every pod must reach one guard. A producer
+	// holding its KES key in a Secret permits at most one pod; larger values
+	// are refused. A producer scales above its running pod count only once
+	// none of its pods signs with a local KES key.
 	// +kubebuilder:default=1
 	// +kubebuilder:validation:Minimum=0
 	// +optional
@@ -871,8 +950,45 @@ type DingoNodeSpec struct {
 	// on a NodePort or LoadBalancer Service.
 	// +optional
 	Environment map[string]string `json:"environment,omitempty"`
+	// Env adds container environment variables read from Secrets,
+	// ConfigMaps or the downward API, for values that should not sit in the
+	// DingoNode in plain text: object store keys, database logins, API
+	// tokens. Every entry must set exactly one valueFrom source; plain values
+	// belong in environment. A name the operator sets or reads is refused,
+	// because it cannot see a referenced value: anything under CARDANO_
+	// (Dingo reads every setting there too), the managed ports, storage mode,
+	// run mode, API ports, hosts and TLS settings, pool and signing agent
+	// keys, and history expiry, among others. The error names the variable.
+	// A name also in environment is refused. A Blockfrost auth token given
+	// here counts as set. Kubernetes reads the values when the pod starts, so
+	// a changed Secret takes effect on the next restart. The Mithril
+	// bootstrap does not receive these.
+	// +optional
+	Env []corev1.EnvVar `json:"env,omitempty"`
 	// +optional
 	Mithril MithrilSpec `json:"mithril,omitempty"`
+	// HistoryExpiry runs Dingo's local history expiry, which replaces the
+	// bodies of blocks older than the ledger's stability window with an expiry
+	// marker. The node keeps its ledger state, block indexes, metadata, the
+	// outputs that are still unspent and the blocks inside the window, so it
+	// validates, follows the chain and forges as before. It can no longer serve
+	// the expired blocks: a peer that fetches them is answered with NoBlocks,
+	// so a public relay with history expiry does not help peers that sync from
+	// far behind the tip.
+	//
+	// Requires a Dingo image of v0.95.0 or later. The operator sets it on the
+	// Mithril bootstrap as well as the node. spec.environment may restate
+	// DINGO_HISTORY_EXPIRY_* only with values that match this field.
+	//
+	// Dingo refuses history expiry on a volume whose block bodies already moved
+	// into immutable chunk files, which a node without expiry does as it runs,
+	// so enabling it on a node with existing data needs mithril.forceResync in
+	// the same change, with Mithril enabled. Dingo also records the setting on the volume: setting
+	// enabled back to false leaves expiry running, because Dingo keeps the
+	// recorded value, and only a resync turns it off. persistence.size must
+	// still cover the Mithril bootstrap peak.
+	// +optional
+	HistoryExpiry HistoryExpirySpec `json:"historyExpiry,omitempty"`
 	// +optional
 	Topology TopologySpec `json:"topology,omitempty"`
 	// BlockProducer is required when role is blockProducer.
@@ -1087,6 +1203,24 @@ type DingoNodeStatus struct {
 	// Tip tracks tip slot progress; see the LedgerPipelineHealthy condition.
 	// +optional
 	Tip TipStatus `json:"tip,omitempty"`
+	// Image records which Dingo releases have run against the data volume.
+	// +optional
+	Image ImageStatus `json:"image,omitempty"`
+}
+
+// ImageStatus records the newest Dingo release to have run against the node's
+// data volume. It lives in status so it survives an operator restart.
+type ImageStatus struct {
+	// HighestCapabilityVersion is the highest spec.image.capabilityVersion
+	// whose pod template has been applied to the data volume, Ready or not,
+	// since an image may migrate the volume and then fail; or the lower one a
+	// downgrade spec.image.allowDowngradeFrom accepted once that is Ready.
+	// Dingo's schema migration cannot be reversed, so spec.image is refused
+	// while its capabilityVersion is lower than this value, unless
+	// spec.image.allowDowngradeFrom names it. Unset until a digest-pinned image
+	// with a capabilityVersion has been applied.
+	// +optional
+	HighestCapabilityVersion string `json:"highestCapabilityVersion,omitempty"`
 }
 
 // +kubebuilder:object:root=true

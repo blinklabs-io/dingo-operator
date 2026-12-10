@@ -59,35 +59,48 @@ func TestAPIListenersThroughPrivateService(t *testing.T) {
 	)
 	h.waitPodReady(ctx)
 	h.waitForged(ctx, 1)
-	for _, allowed := range []bool{true, false} {
-		name := fmt.Sprintf("api-client-%t", allowed)
+	// Bark has its own access label: the API grant must not open it, and the
+	// Bark grant must not open the other APIs.
+	apiPorts := "[9090, 3000, 8080, 1442, 50051]"
+	barkPorts := "[3003]"
+	for _, c := range []struct {
+		name   string
+		label  string
+		open   string
+		closed string
+	}{
+		{"api-client", resources.APIAccessLabel, apiPorts, barkPorts},
+		{"bark-client", resources.BarkAccessLabel, barkPorts, apiPorts},
+		{"unlabelled-client", "", "[]", "[9090, 3000, 8080, 1442, 3003, 50051]"},
+	} {
+		name := c.name
 		labels := map[string]string{}
-		if allowed {
-			labels[resources.APIAccessLabel] = "allowed"
+		if c.label != "" {
+			labels[c.label] = "allowed"
 		}
 		script := fmt.Sprintf(`import socket, time
 host = socket.gethostbyname(%q)
-allowed = %s
-ports = [9090, 3000, 8080, 1442, 3003, 50051]
+def connects(port):
+    try:
+        with socket.create_connection((host, port), timeout=3):
+            return True
+    except OSError:
+        return False
 deadline = time.monotonic() + 60
-for port in ports:
-    while True:
-        try:
-            with socket.create_connection((host, port), timeout=3):
-                connected = True
-        except OSError:
-            connected = False
-        if connected == allowed:
-            break
-        if not allowed or time.monotonic() >= deadline:
-            raise AssertionError((port, connected, allowed))
+for port in %s:
+    while not connects(port):
+        if time.monotonic() >= deadline:
+            raise AssertionError(("not open", port))
         time.sleep(1)
+for port in %s:
+    if connects(port):
+        raise AssertionError(("open", port))
 try:
     with socket.create_connection((host, 3002), timeout=3):
         raise AssertionError("API grant exposed node-to-client")
 except OSError:
     pass
-`, nodeName+"-private", map[bool]string{true: "True", false: "False"}[allowed])
+`, nodeName+"-private", c.open, c.closed)
 		pod := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      name,

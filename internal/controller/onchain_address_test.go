@@ -25,6 +25,7 @@ import (
 	"github.com/blinklabs-io/gouroboros/ledger/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -367,4 +368,25 @@ func TestOnChainCounterLowerReadingReplacesStale(t *testing.T) {
 			assert.True(t, higher.OnChainCounterAt.Time.Equal(now))
 		})
 	}
+}
+
+func TestStoppedProducerSkipsCounterAndResumesImmediately(t *testing.T) {
+	t.Parallel()
+	dn := forgerNode("bp", "ns", conflictPoolID, "keys-a", 0)
+	dn.Spec.BlockProducer.NodeToClient.Enabled = true
+	stub := &addrOnChain{}
+	c := conflictClient(t)
+	r := &DingoNodeReconciler{Client: c, Scheme: c.Scheme(), OnChain: stub}
+	r.refreshOnChainCounter(t.Context(), dn)
+	require.Len(t, stub.addrs, 1)
+	dn.Spec.Replicas = new(int32(0))
+	r.refreshOnChainCounter(t.Context(), dn)
+	require.Len(t, stub.addrs, 1)
+	cond := meta.FindStatusCondition(dn.Status.Conditions, condOnChainCounter)
+	require.NotNil(t, cond)
+	require.Equal(t, "NoReplicas", cond.Reason)
+	require.Empty(t, onChainAddresses(dn))
+	dn.Spec.Replicas = new(int32(1))
+	r.refreshOnChainCounter(t.Context(), dn)
+	require.Len(t, stub.addrs, 2)
 }

@@ -348,6 +348,19 @@ operators.
   behavior while the digest and tag remain unchanged and no capability version
   was previously declared; add `capabilityVersion` before changing either value.
   Once declared, it must remain set while the image is digest-pinned.
+  The operator records the version Ready on the data volume in
+  `status.image.highestCapabilityVersion`: the highest declared version, or
+  the lower one an allowed downgrade rolled out. It refuses an image whose
+  `capabilityVersion` is lower, or does not parse as a semantic version
+  (`Degraded` and `Ready=False`, reason `ImageDowngradeRefused`), because
+  Dingo's database migration cannot be reversed. The StatefulSet keeps its pod
+  template; it is still scaled to zero when duplicate-forger fencing, below,
+  requires it. After restoring an older volume, or when the schema is known to
+  be compatible, set `spec.image.allowDowngradeFrom` to the version the message
+  names. It applies while the recorded version equals it, so further lower
+  images are accepted until the node is Ready on one; the recorded version
+  then drops to that image's, and the field should be removed. Images without
+  a `capabilityVersion` are not checked.
 
 Only one block producer may forge per pool on a network. When two DingoNodes on
 the same network share a pool ID (any namespace, hex or bech32), or share a keys
@@ -587,6 +600,7 @@ spec:
   network: mainnet
   storageMode: core
   mithril: { enabled: true }
+  historyExpiry: { enabled: false }  # see "History expiry"
   topology:
     relayRefs: [relay]
     externalRelays:
@@ -734,6 +748,83 @@ ordinal on an existing StatefulSet initially requests that template size; the
 operator expands its claim on a subsequent reconciliation. Reconciliation polls
 every two minutes. Plan replica increases with this asynchronous delay in mind.
 
+### Bootstrap from an existing volume (CSI cloning)
+
+Set `spec.persistence.cloneFrom` to bootstrap new data volumes from an
+already-synced data claim instead of a full sync. The operator uses standard
+Kubernetes CSI volume cloning (`dataSource` of kind `PersistentVolumeClaim` in
+the same namespace), so it works on any CSI driver that supports cloning, for
+example GKE's persistent disk driver. Unset, the node bootstraps as before.
+
+```yaml
+spec:
+  persistence:
+    size: 120Gi
+    cloneFrom:
+      claimName: dingo-data-relay-a-0
+```
+
+For each ordinal that has no data claim, the operator creates the claim with
+the clone `dataSource` before the StatefulSet can create an empty one. It never
+changes an existing claim and never writes to the source. The clone uses the
+source's storage class, so `persistence.storageClass` must be unset or equal to
+it. The `dingo.blinklabs.io/cloned-from` annotation marks a cloned claim.
+
+The source must be a Bound filesystem claim in the node's namespace and:
+
+- carry the same `cardano_network` and `dingo.blinklabs.io/storage-mode`
+  labels as this node's claims. Claims the operator creates carry both; label an
+  older claim by hand once you know its network and storage mode;
+- have a capacity no larger than `persistence.size`;
+- be a volume of the CSI driver its storage class names, with the class and
+  volume readable by the operator. A provisioner that is not a CSI driver (the
+  rancher local-path class, the k3s default, for one) ignores a clone source
+  and binds an empty volume, so such a source is refused;
+- sit where a pod of this node can reach it: if `spec.nodeSelector` fixes a
+  label that every term of the source volume's node affinity rules out (`In`
+  without the value, `NotIn` with it, or `DoesNotExist`), the clone could not be
+  placed in the source's zone and is refused;
+- not be one of this node's own data claims: the StatefulSet starts its lower
+  ordinals first, so the source would be mounted again before its clone is
+  taken. Clone a new replica from a claim of another, stopped DingoNode;
+- not be mounted by a running pod.
+
+The last rule is the consistency guarantee. A clone of a volume that is being
+written is only crash-consistent, so the operator refuses it instead of
+copying it. It does not scale the source down: stop the node that uses the
+source (for example `spec.replicas: 0`) before cloning, and start it again once
+the clones are Bound. The source is never changed, so nothing needs recovering.
+
+The `DataCloneReady` condition reports the outcome. While a source is refused
+the StatefulSet is held at the ordinals that already have a claim, so no pod
+starts a full resync on an empty claim. Reasons: `SourceNotFound`,
+`SourceNotBound`, `SourceIncompatible`, `StorageClassMismatch`,
+`TargetTooSmall`, `StorageClassNotFound`, `SourceVolumeNotFound`,
+`CloningUnsupported`, `ZoneMismatch`, `SourceIsOwnClaim`, `SourceInUse`, `ClonePending` (claims
+created, waiting to bind; a `WaitForFirstConsumer` class binds once a pod is
+scheduled), `CloneProvisioningFailed` (a claim is Pending and the driver
+reported `ProvisioningFailed` on it; the condition carries the message, for
+example a driver without clone support or a clone in another zone than the
+source), `CloneLost` (a cloned claim is `Lost`: its volume was deleted after it
+bound; the claim is not replaced), `NoReplicas` (status `Unknown`: with
+`spec.replicas: 0` no claim is missing and the source is not checked), `Cloned`
+and `ClaimsExist`. Once a claim exists the source is no
+longer checked, and a failed claim is reported but never replaced.
+
+Only the data claim is cloned. KES, VRF and opcert material is mounted from
+Secrets and memory-backed volumes, never stored on the data volume, so a clone
+carries no signing credentials and does not make a node a block producer.
+Cloned data from a source that never finished its own Mithril bootstrap
+resumes it.
+
+Whether a CSI driver implements cloning, and the exact zone its clone lands
+in, are known only to the driver: the operator reports them through
+`CloneProvisioningFailed` once the driver fails, and the claim stays Pending
+until the cause is fixed. The operator needs
+`create` on `persistentvolumeclaims`, `get` on `persistentvolumes` and
+`storageclasses`, and `get` and `list` on `events`; the Helm chart's RBAC must
+grant them.
+
 ### Data volume permissions
 
 Pods run with `securityContext.fsGroup`, so the kubelet makes the data volume
@@ -790,6 +881,45 @@ applied tip, which is lag on the same chain or a fork and not proof of
 divergence. It is held and cleared like `ChainDiverged` and ranks between
 `ChainDiverged` and `TipNotAdvancing`.
 
+### History expiry
+
+`historyExpiry.enabled` runs Dingo's local history expiry (Dingo v0.95.0 or
+later). Blocks older than the ledger's stability window lose their bodies; the
+node keeps its ledger state, block indexes, metadata, unspent outputs and the
+blocks inside the window, so it validates, follows the chain and forges as
+before on a fraction of a full-history volume. Mainnet savings have not been
+measured yet. `historyExpiry.frequency` sets how often Dingo scans (default
+one hour).
+
+```yaml
+spec:
+  role: relay
+  historyExpiry: { enabled: true }
+  mithril: { forceResync: true }   # only when the volume already has data
+```
+
+- The node can no longer serve the expired blocks. A peer that fetches them
+  gets NoBlocks, so a public relay with expiry does not help peers syncing
+  from far behind the tip. Producers and relays that follow the tip are
+  unaffected.
+- The operator passes the setting to the Mithril bootstrap as well as to the
+  node, so a fresh volume bootstraps ready for expiry. Set it here rather than
+  in `spec.environment`. The environment reaches only the node, and on
+  Dingo v0.95.0 and later the operator rejects `DINGO_HISTORY_EXPIRY_*` there,
+  and the same names under the `CARDANO_HISTORYEXPIRY_` prefix, unless they
+  match this field.
+- Turning it on for a node that already has data needs a resync: Dingo
+  refuses expiry over the immutable chunk files every node without expiry
+  writes. Set `mithril.forceResync: true` in the same change. The wipe runs
+  in the Mithril init container, so it needs Mithril enabled; without Mithril,
+  start the node on an empty volume instead. To wipe again later, set
+  `forceResync` to `false`, wait until a pod has restarted with it `false`,
+  then set it back to `true`.
+- It is one-way per volume: Dingo records the setting on the volume and keeps
+  it. Setting `enabled` back to `false` leaves expiry running; only a resync
+  (`mithril.forceResync`) turns it off.
+- Size `persistence.size` for the Mithril bootstrap peak as before.
+
 ### Termination and connection draining
 
 Kubernetes sends SIGTERM as it starts removing a pod from Service endpoints,
@@ -821,6 +951,8 @@ image supporting the selected APIs (the six-listener configuration below targets
 Dingo 0.83.0 or later). API mode needs more storage and memory than core mode.
 Midnight also enables its indexer; custom networks need their Midnight parameters
 in the environment, while supported named networks use Dingo's defaults.
+`apis.mcp` serves Dingo's Model Context Protocol server (Dingo 0.92.4 or later; earlier releases refuse a non-loopback MCP bind).
+The operator binds it on all interfaces, where Dingo's own default is loopback.
 
 ```yaml
 spec:
@@ -871,11 +1003,49 @@ PodMonitor copies them onto the node's metrics. Keys under
 `app.kubernetes.io/` and `dingo.blinklabs.io/`, and `cardano_network` and
 `cardano_service`, belong to the operator and are rejected.
 
+`spec.env` adds environment variables read from a Secret, a ConfigMap or the
+downward API, for values that should not sit in the DingoNode in plain text,
+such as object store credentials for the S3 blob store and snapshot uploads
+(Dingo reads `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` through the AWS
+default credential chain), database passwords and API tokens. Each entry must
+set exactly one `valueFrom` source; plain values stay in `spec.environment`. A
+name also in `spec.environment` is rejected, as is any name the operator sets
+or reads, because it cannot see a value kept in a Secret: everything under
+`CARDANO_` (Dingo reads every setting under that prefix as well), the managed
+ports, storage and run mode, API ports, hosts and TLS settings, pool and signing
+agent keys, the vote key and history expiry, among others. The error names the
+variable. A Blockfrost auth token supplied here counts as set, so on Dingo
+0.86.0 through 0.92.3 Blockfrost keeps its loopback host. Kubernetes resolves
+the references when the pod starts, so a changed Secret takes effect on the
+next restart. The Mithril bootstrap does not receive these variables.
+
+```yaml
+spec:
+  env:
+    - name: AWS_ACCESS_KEY_ID
+      valueFrom:
+        secretKeyRef:
+          name: archive-object-store
+          key: access-key
+    - name: AWS_SECRET_ACCESS_KEY
+      valueFrom:
+        secretKeyRef:
+          name: archive-object-store
+          key: secret-key
+```
+
 The managed NetworkPolicy admits only enabled API ports. `apis.ingressFrom` uses
 standard NetworkPolicy peers; each peer's namespace and pod selectors are ANDed.
 With no explicit peers, API clients must carry `dingo.blinklabs.io/api=allowed` on
 their pod and, for cross-namespace access, their namespace too. This grants no
-NtC or metrics access. Existing NtC and metrics opt-ins remain separate. Network
+Bark, NtC or metrics access. Existing NtC and metrics opt-ins remain separate.
+
+Bark carries node management services (snapshot, restore, truncate, stop,
+restart, events) next to ArchiveService and is meant to stay private, so it has
+its own grant: `apis.barkIngressFrom`, or with no explicit peers
+`dingo.blinklabs.io/bark=allowed` on the client pod (and namespace, across
+namespaces). The API grant never opens Bark. To offer ArchiveService more
+widely, put a proxy in front that forwards only ArchiveService. Network
 isolation requires a CNI that enforces NetworkPolicy; APIs still need application
 authentication or an authenticated gateway where appropriate.
 
@@ -912,7 +1082,9 @@ always one pod); a node scaled to zero keeps its headless name.
 Publish the relay elsewhere with `relayService.hostPort` (the container's host
 port) or `relayService.nodePort` on a NodePort or
 LoadBalancer Service.
-Core storage mode is rejected only when an API listener is enabled. Kupo uses
+Core storage mode is rejected only when Blockfrost, Kupo, Mesh or Midnight is
+enabled; UTxO RPC and Bark run in either mode, so a core-mode archive node can
+serve Bark. Kupo uses
 `DINGO_PLUGINS_API_KUPO_CONFIG_PORT`.
 
 Set `apis.utxorpcTLSSecretRef` to mount `tls.crt` and `tls.key` from an existing

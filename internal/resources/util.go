@@ -153,7 +153,7 @@ func initContainers(
 	// permission change keeps a sticky bit that is already set.
 	containers := []corev1.Container{{
 		Name:            dataStickyInitName,
-		Image:           imageRef(dn),
+		Image:           ImageRef(dn),
 		ImagePullPolicy: pullPolicy(dn),
 		Command: []string{
 			"/bin/sh",
@@ -170,7 +170,7 @@ func initContainers(
 		// the socket directory: v0.94.0 accepts only a parent it or root
 		// owns. chmod sets the mode whatever the runtime's umask is.
 		Name:            ipcInitName,
-		Image:           imageRef(dn),
+		Image:           ImageRef(dn),
 		ImagePullPolicy: pullPolicy(dn),
 		Command: []string{
 			"/bin/sh",
@@ -209,7 +209,7 @@ func initContainers(
 		}
 		containers = append(containers, corev1.Container{
 			Name:            keysInitName,
-			Image:           imageRef(dn),
+			Image:           ImageRef(dn),
 			ImagePullPolicy: pullPolicy(dn),
 			Command: []string{
 				"/bin/sh",
@@ -247,6 +247,14 @@ func initContainers(
 	// set -e before the marker is written, so the next run wipes again rather
 	// than adopting leftovers.
 	//
+	// The wipe skips mountpoints. The Dingo image declares VOLUME /data/db, so
+	// the container runtime mounts a volume inside the data PVC in every
+	// container of the pod, init containers included. rm cannot remove a
+	// mountpoint ("Operation not permitted"), and under set -e that would abort
+	// before the resync marker is written and crash-loop the init container.
+	// The database lives directly under the data dir, not in that volume, so
+	// leaving the mountpoint in place loses nothing.
+	//
 	// dingo serve independently refuses to start on an incomplete sync, so a
 	// marker bug fails loudly at startup rather than forging on partial state.
 	const script = `set -eu
@@ -260,7 +268,16 @@ if [ "${FORCE_RESYNC:-false}" = "true" ]; then
   else
     echo "force resync requested; removing existing database"
     rm -f "$DONE" "$STARTED"
-    rm -rf "${CARDANO_DATABASE_PATH:?}/"*
+    set --
+    for entry in "${CARDANO_DATABASE_PATH:?}"/*; do
+      [ -e "$entry" ] || [ -L "$entry" ] || continue
+      if mountpoint -q "$entry"; then
+        echo "keeping mountpoint $entry"
+        continue
+      fi
+      set -- "$@" "$entry"
+    done
+    rm -rf -- "$@"
     touch "$RESYNCED"
   fi
 else
@@ -301,6 +318,9 @@ echo "mithril bootstrap complete"
 		},
 		{Name: "DINGO_MITHRIL_VERIFY_CERTS", Value: strconv.FormatBool(verify)},
 	}
+	// dingo mithril sync keeps immutable chunk files unless history expiry is
+	// on, and dingo serve refuses expiry over them.
+	env = append(env, historyExpiryEnv(dn)...)
 	if dn.Spec.NetworkMagic != nil {
 		env = append(
 			env,
@@ -341,7 +361,7 @@ echo "mithril bootstrap complete"
 		containers,
 		corev1.Container{
 			Name:            mithrilInitName,
-			Image:           imageRef(dn),
+			Image:           ImageRef(dn),
 			ImagePullPolicy: pullPolicy(dn),
 			Command:         []string{"/bin/sh", "-c", script},
 			Env:             env,

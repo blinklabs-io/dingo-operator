@@ -32,7 +32,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation"
-	"k8s.io/utils/ptr"
 )
 
 const (
@@ -50,6 +49,11 @@ const (
 	TopologyChecksumAnnotation = "dingo.blinklabs.io/topology-checksum"
 	// KeysChecksumAnnotation forces a rollout when key material changes.
 	KeysChecksumAnnotation = "dingo.blinklabs.io/keys-checksum"
+	// StorageModeLabel records the Dingo storage mode (the database format) of
+	// a data claim, so a clone source can be matched against its target.
+	StorageModeLabel = "dingo.blinklabs.io/storage-mode"
+	// ClonedFromAnnotation names the claim a data claim was cloned from.
+	ClonedFromAnnotation = "dingo.blinklabs.io/cloned-from"
 	// KeysPoolAnnotation records the pool of the keys a pod stages. A pod keeps
 	// it as created, so it names the pool the pod forges for after the spec
 	// and the keys Secret have moved on.
@@ -57,6 +61,10 @@ const (
 	// SigningAgentCertChecksumAnnotation forces a rollout when the signing
 	// agent client certificate pair changes; Dingo loads it at startup.
 	SigningAgentCertChecksumAnnotation = "dingo.blinklabs.io/signing-agent-cert-checksum"
+	// CapabilityVersionAnnotation records, on the StatefulSet itself, the
+	// spec.image.capabilityVersion its pod template was last rendered for.
+	// It is object metadata, so writing it rolls no pod.
+	CapabilityVersionAnnotation = "dingo.blinklabs.io/capability-version"
 	// ConfigChecksumAnnotation forces a rollout when the config bundle
 	// (config.json + genesis files) referenced by spec.configRef changes.
 	ConfigChecksumAnnotation = "dingo.blinklabs.io/config-checksum"
@@ -243,8 +251,8 @@ func TopologyConfigMapName(dn *dingov1alpha1.DingoNode) string {
 	return dn.Name + "-topology"
 }
 
-// imageRef returns the fully-qualified image reference.
-func imageRef(dn *dingov1alpha1.DingoNode) string {
+// ImageRef returns the fully-qualified image reference.
+func ImageRef(dn *dingov1alpha1.DingoNode) string {
 	repo := dn.Spec.Image.Repository
 	if repo == "" {
 		repo = "ghcr.io/blinklabs-io/dingo"
@@ -253,6 +261,18 @@ func imageRef(dn *dingov1alpha1.DingoNode) string {
 		return repo + "@" + dn.Spec.Image.Digest
 	}
 	return fmt.Sprintf("%s:%s", repo, imageTag(dn))
+}
+
+// RunsImage reports whether the Dingo container of sts uses the image dn
+// renders. A held pod template keeps the previous image while the spec names
+// another.
+func RunsImage(sts *appsv1.StatefulSet, dn *dingov1alpha1.DingoNode) bool {
+	for _, c := range sts.Spec.Template.Spec.Containers {
+		if c.Name == containerName {
+			return c.Image == ImageRef(dn)
+		}
+	}
+	return false
 }
 
 func imageTag(dn *dingov1alpha1.DingoNode) string {
@@ -360,6 +380,58 @@ func SupportsSigningAgent(dn *dingov1alpha1.DingoNode) bool {
 	major, minor, _, ok := canonicalImageVersion(dn)
 	return !ok || major > 0 || minor >= MinSigningAgentMinor
 }
+
+// MinMCPVersion is the first release whose MCP server accepts a non-loopback
+// bind without an auth token and server TLS. Earlier releases refuse it, and
+// the operator binds MCP on all interfaces so its Service can reach it.
+const MinMCPVersion = "0.92.4"
+
+// SupportsMCP reports whether the selected image can serve MCP on all
+// interfaces. As for SupportsTracing, an image whose version cannot be
+// determined is trusted.
+func SupportsMCP(dn *dingov1alpha1.DingoNode) bool {
+	major, minor, patch, ok := canonicalImageVersion(dn)
+	return !ok || major > 0 || minor > 92 || minor == 92 && patch >= 4
+}
+
+// MinHistoryExpiryMinor is the first 0.x release whose history expiry keeps
+// every unspent output readable (blinklabs-io/dingo#6817). It is also the
+// release that moves block bodies into immutable chunk files unless the
+// Mithril bootstrap is told expiry is on.
+const MinHistoryExpiryMinor = 95
+
+// SupportsHistoryExpiry reports whether the selected image can honour
+// spec.historyExpiry. As for SupportsTracing, an image whose version cannot
+// be determined is trusted.
+func SupportsHistoryExpiry(dn *dingov1alpha1.DingoNode) bool {
+	major, minor, _, ok := canonicalImageVersion(dn)
+	return !ok || major > 0 || minor >= MinHistoryExpiryMinor
+}
+
+// historyExpiryEnv returns Dingo's history expiry settings, for the node and
+// for the Mithril bootstrap alike.
+func historyExpiryEnv(dn *dingov1alpha1.DingoNode) []corev1.EnvVar {
+	h := dn.Spec.HistoryExpiry
+	if !h.Enabled {
+		return nil
+	}
+	env := []corev1.EnvVar{
+		{Name: HistoryExpiryEnabledEnv, Value: "true"},
+	}
+	if h.Frequency != nil {
+		env = append(env, corev1.EnvVar{
+			Name:  HistoryExpiryFrequencyEnv,
+			Value: h.Frequency.Duration.String(),
+		})
+	}
+	return env
+}
+
+// Dingo's history expiry settings, which spec.historyExpiry owns.
+const (
+	HistoryExpiryEnabledEnv   = "DINGO_HISTORY_EXPIRY_ENABLED"
+	HistoryExpiryFrequencyEnv = "DINGO_HISTORY_EXPIRY_FREQUENCY"
+)
 
 // DefaultDingoTag is the Dingo image tag used when the spec omits one. It should
 // track a version the operator has been tested against.
@@ -600,6 +672,7 @@ func BuildEnv(dn *dingov1alpha1.DingoNode, opts RenderOptions) []corev1.EnvVar {
 	env = append(env, tracingEnv(dn)...)
 	env = append(env, otlpEnv(dn)...)
 	env = append(env, loggingEnv(dn)...)
+	env = append(env, historyExpiryEnv(dn)...)
 	bp := dn.Spec.BlockProducer
 	// Dingo binds node-to-client to 127.0.0.1:3002 unless told otherwise, so it
 	// is unreachable from outside the pod no matter what the NetworkPolicy
@@ -687,6 +760,18 @@ func BuildEnv(dn *dingov1alpha1.DingoNode, opts RenderOptions) []corev1.EnvVar {
 	}
 	env = append(env, apiEnv(dn)...)
 	env = mergeEnv(env, dn.Spec.Environment)
+	// ValidateSpecEnv keeps these names apart from every name above; an
+	// entry that names one anyway is dropped, so it never shadows the
+	// operator's value.
+	rendered := make(map[string]bool, len(env))
+	for _, e := range env {
+		rendered[e.Name] = true
+	}
+	for _, e := range dn.Spec.Env {
+		if !rendered[e.Name] {
+			env = append(env, *e.DeepCopy())
+		}
+	}
 	// The gate applies to the merged result too: a spec.environment override
 	// restating VoteKeyPath where no vote.skey is staged would point Dingo at
 	// a missing file and fail its startup.
@@ -746,7 +831,7 @@ func podSecurityContext(
 		RunAsUser:           new(int64(uid)),
 		RunAsGroup:          new(int64(gid)),
 		FSGroup:             new(int64(gid)),
-		FSGroupChangePolicy: ptr.To(corev1.FSGroupChangeOnRootMismatch),
+		FSGroupChangePolicy: new(corev1.FSGroupChangeOnRootMismatch),
 		SeccompProfile: &corev1.SeccompProfile{
 			Type: corev1.SeccompProfileTypeRuntimeDefault,
 		},
@@ -818,7 +903,7 @@ func BuildStatefulSet(
 
 	container := corev1.Container{
 		Name:            containerName,
-		Image:           imageRef(dn),
+		Image:           ImageRef(dn),
 		ImagePullPolicy: pullPolicy(dn),
 		Env:             BuildEnv(dn, opts),
 		Ports:           containerPorts(dn),
@@ -1161,6 +1246,40 @@ func mountsBlockProducerKeys(
 	return IsBlockProducer(dn) && opts.MountKeys && dn.Spec.BlockProducer != nil
 }
 
+// DataClaimName returns the name of the StatefulSet data claim for an ordinal.
+func DataClaimName(
+	dn *dingov1alpha1.DingoNode,
+	opts RenderOptions,
+	ordinal int32,
+) string {
+	return opts.dataVolume() + "-" + dn.Name + "-" + strconv.Itoa(int(ordinal))
+}
+
+// CloneDataClaim returns the data claim for an ordinal, populated from the
+// source claim by CSI volume cloning. It stays in the source's storage class,
+// which cloning requires, and carries no owner reference: claims outlive the
+// StatefulSet under its Retain policy.
+func CloneDataClaim(
+	dn *dingov1alpha1.DingoNode,
+	opts RenderOptions,
+	ordinal int32,
+	source *corev1.PersistentVolumeClaim,
+) *corev1.PersistentVolumeClaim {
+	pvc := dataPVC(dn, opts)
+	pvc.Name = DataClaimName(dn, opts, ordinal)
+	pvc.Namespace = dn.Namespace
+	labels := SelectorLabels(dn)
+	maps.Copy(labels, pvc.Labels)
+	pvc.Labels = labels
+	pvc.Annotations = map[string]string{ClonedFromAnnotation: source.Name}
+	pvc.Spec.StorageClassName = source.Spec.StorageClassName
+	pvc.Spec.DataSource = &corev1.TypedLocalObjectReference{
+		Kind: "PersistentVolumeClaim",
+		Name: source.Name,
+	}
+	return &pvc
+}
+
 func dataPVC(
 	dn *dingov1alpha1.DingoNode,
 	opts RenderOptions,
@@ -1175,8 +1294,11 @@ func dataPVC(
 	}
 	pvc := corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:   opts.dataVolume(),
-			Labels: map[string]string{"cardano_network": dn.Spec.Network},
+			Name: opts.dataVolume(),
+			Labels: map[string]string{
+				"cardano_network": dn.Spec.Network,
+				StorageModeLabel:  storageMode(dn),
+			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes: []corev1.PersistentVolumeAccessMode{accessMode},

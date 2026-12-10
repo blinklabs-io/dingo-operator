@@ -248,9 +248,11 @@ type onChainAttempt struct {
 // +kubebuilder:rbac:groups="",resources=services;configmaps;serviceaccounts,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;patch
+// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;patch
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list;delete
-// +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
+// +kubebuilder:rbac:groups="",resources=events,verbs=get;list;create;patch
+// +kubebuilder:rbac:groups="",resources=persistentvolumes,verbs=get
+// +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 //
 // The operator also reads block-producer key Secrets (get-only, uncached) to
@@ -291,39 +293,7 @@ func (r *DingoNodeReconciler) Reconcile(
 
 	if err := validateSpec(dn); err != nil {
 		logger.Info("invalid DingoNode spec", "error", err.Error())
-		// Resources are left as they are, but the running node is still
-		// watched: its KES window keeps closing whatever the spec says. Observe
-		// before setting the InvalidSpec conditions so they win over any
-		// Degraded the observation raises. No autoRotate: it would run without
-		// the validation that rejected this spec (for one, the mainnet refusal
-		// of the in-cluster cold key).
-		r.refreshForgeStatus(ctx, dn)
-		if resources.IsBlockProducer(dn) && dn.Spec.BlockProducer == nil {
-			// refreshForgeStatus reads KES only through spec.blockProducer, so
-			// without it the earlier KES status would read as current.
-			dn.Status.KES = dingov1alpha1.KESStatus{}
-			setRotationDueUnknown(
-				dn,
-				"InvalidSpec",
-				"spec.blockProducer is missing; KES status is not observed",
-			)
-		}
-		// The template is held as well, and a pod recreated under it stages
-		// what the keys Secret holds then.
-		restages, rerr := r.restagesOtherPool(ctx, dn)
-		if rerr != nil {
-			return ctrl.Result{}, rerr
-		}
-		if restages {
-			if herr := r.haltForger(ctx, dn); herr != nil {
-				return ctrl.Result{}, herr
-			}
-		}
-		// Requeue: nothing else reconciles the node until it or an owned
-		// resource changes, which would stop the observation above.
-		return ctrl.Result{RequeueAfter: requeueInterval}, r.markNotReady(
-			ctx, dn, "InvalidSpec", err,
-		)
+		return r.refuseSpec(ctx, dn, "InvalidSpec", err)
 	}
 
 	// validateSpec sees one object; two block producers staging the same pool
@@ -356,6 +326,19 @@ func (r *DingoNodeReconciler) Reconcile(
 				ctx, dn, reasonDuplicateForger, err,
 			)
 		}
+	}
+
+	// After forgerHeld: other nodes' fencing judges dn by validateSpec, so it
+	// counts on dn halting itself here even when its image is refused. The
+	// mark is read from the StatefulSet first, so a rollout that became Ready
+	// since the last status write counts against this spec.
+	running, err := r.recordLiveImage(ctx, dn)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := checkImageDowngrade(dn); err != nil && !running {
+		logger.Info("image downgrade refused", "error", err.Error())
+		return r.refuseSpec(ctx, dn, reasonImageDowngradeRefused, err)
 	}
 
 	// Before reconcileResources, because reconcileResources is what validates a
@@ -432,6 +415,47 @@ func (r *DingoNodeReconciler) Reconcile(
 		return ctrl.Result{}, storageErr
 	}
 	return ctrl.Result{RequeueAfter: requeueInterval}, nil
+}
+
+// refuseSpec leaves dn's resources as they are and records why. The running
+// node is still watched: its KES window keeps closing whatever the spec says.
+// It is observed before the refusal's conditions are set, so they win over
+// any Degraded the observation raises. No autoRotate: it would run without
+// the validation that refused this spec (for one, the mainnet refusal of the
+// in-cluster cold key).
+func (r *DingoNodeReconciler) refuseSpec(
+	ctx context.Context,
+	dn *dingov1alpha1.DingoNode,
+	reason string,
+	cause error,
+) (ctrl.Result, error) {
+	r.refreshForgeStatus(ctx, dn)
+	if resources.IsBlockProducer(dn) && dn.Spec.BlockProducer == nil {
+		// refreshForgeStatus reads KES only through spec.blockProducer, so
+		// without it the earlier KES status would read as current.
+		dn.Status.KES = dingov1alpha1.KESStatus{}
+		setRotationDueUnknown(
+			dn,
+			"InvalidSpec",
+			"spec.blockProducer is missing; KES status is not observed",
+		)
+	}
+	// The template is held as well, and a pod recreated under it stages what
+	// the keys Secret holds then.
+	restages, err := r.restagesOtherPool(ctx, dn)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if restages {
+		if err := r.haltForger(ctx, dn); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	// Requeue: nothing else reconciles the node until it or an owned resource
+	// changes, which would stop the observation above.
+	return ctrl.Result{RequeueAfter: requeueInterval}, r.markNotReady(
+		ctx, dn, reason, cause,
+	)
 }
 
 // markNotReady records a spec the operator refuses to run: Degraded, and not
@@ -549,6 +573,23 @@ func (r *DingoNodeReconciler) servedRelayPort(
 	return port, nil
 }
 
+// liveTemplate returns the node's live pod template, or nil when its
+// StatefulSet does not exist yet. Any other read failure is returned.
+func (r *DingoNodeReconciler) liveTemplate(
+	ctx context.Context,
+	dn *dingov1alpha1.DingoNode,
+) (*corev1.PodTemplateSpec, error) {
+	sts := &appsv1.StatefulSet{}
+	key := types.NamespacedName{Name: dn.Name, Namespace: dn.Namespace}
+	if err := r.Get(ctx, key, sts); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read statefulset %q: %w", dn.Name, err)
+	}
+	return &sts.Spec.Template, nil
+}
+
 // liveConfigChecksum returns the config-bundle checksum the live pod template
 // carries. Only a missing StatefulSet yields an empty result; every other read
 // failure is returned, since an empty checksum removes the annotation and
@@ -662,6 +703,11 @@ func (r *DingoNodeReconciler) reconcileResources(
 		return err
 	}
 	opts.DataVolumeName = dataName
+	replicas, err := r.reconcileDataClone(ctx, dn, opts)
+	if err != nil {
+		return err
+	}
+	opts.Replicas = replicas
 	// Set when the keys Secret is rejected or missing: the live pod template is
 	// kept.
 	keepTemplate := false
@@ -929,6 +975,13 @@ func (r *DingoNodeReconciler) reconcileResources(
 			shallow.Spec.RelayService.Port = port
 			served = &shallow
 		}
+		tmpl, err := r.liveTemplate(ctx, dn)
+		if err != nil {
+			return err
+		}
+		if tmpl != nil {
+			served = resources.WithServedAPIPorts(served, *tmpl)
+		}
 	}
 
 	// Before any Service write: Services repointed at a template the
@@ -1170,6 +1223,7 @@ func (r *DingoNodeReconciler) reconcileStatus(
 	if err := r.Get(ctx, types.NamespacedName{Name: dn.Name, Namespace: dn.Namespace}, sts); err == nil {
 		ready = statefulSetReady(sts, desiredReplicas(dn))
 		rollingOut = !ready && statefulSetRollingOut(sts)
+		recordImageHighWater(dn, sts, ready)
 	} else if !apierrors.IsNotFound(err) {
 		return err
 	}
@@ -1264,6 +1318,45 @@ func (r *DingoNodeReconciler) refreshForgeStatus(
 	r.setKESObserved(client.ObjectKeyFromObject(dn), nil)
 	bp := dn.Spec.BlockProducer
 	isBP := bp != nil
+	if desiredReplicas(dn) == 0 && r.Client != nil {
+		sts := &appsv1.StatefulSet{}
+		err := r.Get(ctx, client.ObjectKeyFromObject(dn), sts)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return false
+		}
+		if err == nil && metav1.IsControlledBy(sts, dn) {
+			replicas := sts.Status.Replicas
+			if sts.Spec.Replicas != nil {
+				replicas = max(replicas, *sts.Spec.Replicas)
+			}
+			if replicas == 0 {
+				pods := &corev1.PodList{}
+				if err := r.List(ctx, pods,
+					client.InNamespace(dn.Namespace),
+					client.MatchingLabels(resources.Labels(dn)),
+				); err != nil {
+					return false
+				}
+				for _, pod := range pods.Items {
+					if metav1.IsControlledBy(&pod, sts) &&
+						pod.Status.Phase != corev1.PodSucceeded &&
+						pod.Status.Phase != corev1.PodFailed {
+						replicas++
+					}
+				}
+			}
+			if replicas > 0 {
+				// A desired stop is not evidence of shutdown. Observe the
+				// retained workload without permitting another rotation.
+				observed := new(dingov1alpha1.DingoNode)
+				dn.DeepCopyInto(observed)
+				observed.Spec.Replicas = new(replicas)
+				r.refreshForgeStatus(ctx, observed)
+				dn.Status = observed.Status
+				return false
+			}
+		}
+	}
 	if desiredReplicas(dn) == 0 {
 		// No replica remains, so the removed replicas' divergence state no
 		// longer applies.
@@ -1819,6 +1912,12 @@ func (r *DingoNodeReconciler) refreshOnChainCounter(
 	if r.OnChain == nil || bp == nil {
 		return
 	}
+	if desiredReplicas(dn) == 0 {
+		r.forgetOnChainAttempt(client.ObjectKeyFromObject(dn))
+		r.setOnChainUnavailable(dn, "NoReplicas",
+			"no pods are desired; on-chain queries resume when scaled up")
+		return
+	}
 	// Node-to-client is off by default (Dingo binds it to loopback), so there is
 	// nothing to query. Report it as an explicit Disabled rather than removing
 	// the condition: an absent condition is indistinguishable from a feature
@@ -1954,7 +2053,7 @@ func (r *DingoNodeReconciler) refreshOnChainCounter(
 // same on every pod except that one still catching up reports an older counter,
 // so every pod is asked and the highest answer is kept.
 func onChainAddresses(dn *dingov1alpha1.DingoNode) []string {
-	replicas := max(desiredReplicas(dn), 1)
+	replicas := desiredReplicas(dn)
 	addrs := make([]string, 0, replicas)
 	for ordinal := range replicas {
 		addrs = append(addrs, net.JoinHostPort(
@@ -2141,10 +2240,13 @@ func (r *DingoNodeReconciler) updateStatus(
 }
 
 // desiredReplicas returns the StatefulSet replica count. A block producer that
-// holds its KES key in a Secret runs one pod whatever spec.replicas says: two
+// holds its KES key in a Secret runs at most one pod: two
 // would each forge a different block for a slot. One that signs through an
 // agent may run several, because the agent signs one header per slot.
 func desiredReplicas(dn *dingov1alpha1.DingoNode) int32 {
+	if dn.Spec.Replicas != nil && *dn.Spec.Replicas == 0 {
+		return 0
+	}
 	if resources.IsBlockProducer(dn) && !resources.UsesSigningAgent(dn) {
 		return 1
 	}

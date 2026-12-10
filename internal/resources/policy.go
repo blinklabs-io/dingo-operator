@@ -122,12 +122,7 @@ func BuildNetworkPolicy(
 		if listener.port == 0 {
 			continue
 		}
-		peers := labelledClientPeers(APIAccessLabel)
-		if a := dn.Spec.APIs; a != nil && len(a.IngressFrom) > 0 {
-			copy := &dingov1alpha1.APISpec{}
-			a.DeepCopyInto(copy)
-			peers = copy.IngressFrom
-		}
+		peers := apiIngressPeers(dn, listener.name)
 		port := intstr.FromInt32(listener.port)
 		ingress = append(
 			ingress,
@@ -159,6 +154,32 @@ func BuildNetworkPolicy(
 			}, // allow all egress
 		},
 	}
+}
+
+// apiIngressPeers returns the sources allowed to reach one API listener.
+// Bark has its own peers, so granting the other APIs never opens its
+// management services.
+func apiIngressPeers(
+	dn *dingov1alpha1.DingoNode,
+	listener string,
+) []networkingv1.NetworkPolicyPeer {
+	label := APIAccessLabel
+	var custom []networkingv1.NetworkPolicyPeer
+	if a := dn.Spec.APIs; a != nil {
+		c := &dingov1alpha1.APISpec{}
+		a.DeepCopyInto(c)
+		custom = c.IngressFrom
+		if listener == "bark" {
+			custom = c.BarkIngressFrom
+		}
+	}
+	if listener == "bark" {
+		label = BarkAccessLabel
+	}
+	if len(custom) > 0 {
+		return custom
+	}
+	return labelledClientPeers(label)
 }
 
 // relayIngressPeers returns the sources allowed to reach the node-to-node

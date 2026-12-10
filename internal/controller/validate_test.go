@@ -17,6 +17,7 @@ package controller
 import (
 	"strings"
 	"testing"
+	"time"
 
 	dingov1alpha1 "github.com/blinklabs-io/dingo-operator/api/v1alpha1"
 	"github.com/stretchr/testify/assert"
@@ -885,4 +886,209 @@ func TestValidateSpecAutoRotationSecretSignerAllowMainnet(t *testing.T) {
 			assert.Contains(t, err.Error(), tc.wantErr)
 		})
 	}
+}
+
+func TestValidateSpecMCPImage(t *testing.T) {
+	t.Parallel()
+	spec := func(tag string) *dingov1alpha1.DingoNode {
+		return &dingov1alpha1.DingoNode{Spec: dingov1alpha1.DingoNodeSpec{
+			Role:    dingov1alpha1.RoleRelay,
+			Network: "mainnet",
+			APIs:    &dingov1alpha1.APISpec{MCP: 8088},
+			Image:   dingov1alpha1.ImageSpec{Tag: tag},
+		}}
+	}
+	// The default image predates v0.92.4.
+	require.ErrorContains(t, validateSpec(spec("")), "v0.92.4 or later")
+	require.NoError(t, validateSpec(spec("0.93.0")))
+	// Before v0.92.4 Dingo refuses a non-loopback MCP bind without an auth
+	// token and server TLS, and the operator binds MCP on all interfaces.
+	require.ErrorContains(
+		t,
+		validateSpec(spec("0.92.3")),
+		"the MCP API requires a Dingo image of v0.92.4 or later",
+	)
+	require.NoError(t, validateSpec(spec("0.92.4")))
+
+	disabled := spec("0.92.3")
+	disabled.Spec.APIs.MCP = 0
+	require.NoError(t, validateSpec(disabled))
+
+	for _, key := range []string{
+		"DINGO_PLUGINS_API_MCP_CONFIG_PORT",
+		"DINGO_MCP_PORT",
+	} {
+		envOnly := spec("0.92.3")
+		envOnly.Spec.APIs = nil
+		envOnly.Spec.Environment = map[string]string{key: "8088"}
+		require.ErrorContains(
+			t, validateSpec(envOnly), "v0.92.4 or later", key,
+		)
+		envOnly.Spec.Environment[key] = "0"
+		require.NoError(t, validateSpec(envOnly), key)
+	}
+}
+
+func TestValidateSpecHistoryExpiryImage(t *testing.T) {
+	spec := func(tag string) *dingov1alpha1.DingoNode {
+		return &dingov1alpha1.DingoNode{Spec: dingov1alpha1.DingoNodeSpec{
+			Role:          dingov1alpha1.RoleRelay,
+			Network:       "mainnet",
+			HistoryExpiry: dingov1alpha1.HistoryExpirySpec{Enabled: true},
+			Image:         dingov1alpha1.ImageSpec{Tag: tag},
+		}}
+	}
+
+	require.ErrorContains(t, validateSpec(spec("0.94.2")), "v0.95.0")
+	require.NoError(t, validateSpec(spec("0.95.0")))
+	// An omitted tag resolves to DefaultDingoTag, which predates the floor.
+	require.ErrorContains(t, validateSpec(spec("")), "v0.95.0")
+
+	digest := spec("0.94.2")
+	digest.Spec.Image.Digest = "sha256:" + strings.Repeat("a", 64)
+	digest.Spec.Image.CapabilityVersion = "0.95.0"
+	require.NoError(t, validateSpec(digest))
+
+	disabled := spec("0.94.2")
+	disabled.Spec.HistoryExpiry.Enabled = false
+	require.NoError(t, validateSpec(disabled))
+}
+
+func TestValidateSpecHistoryExpiryEnv(t *testing.T) {
+	thirtyMinutes := &metav1.Duration{Duration: 30 * time.Minute}
+	tests := []struct {
+		name      string
+		enabled   bool
+		frequency *metav1.Duration
+		env       map[string]string
+		wantErr   bool
+	}{
+		{
+			name:    "enabled only through the environment",
+			env:     map[string]string{"DINGO_HISTORY_EXPIRY_ENABLED": "true"},
+			wantErr: true,
+		},
+		{
+			name:    "environment restates the field",
+			enabled: true,
+			env:     map[string]string{"DINGO_HISTORY_EXPIRY_ENABLED": "true"},
+		},
+		{
+			name:    "environment restates the field in another spelling",
+			enabled: true,
+			env:     map[string]string{"DINGO_HISTORY_EXPIRY_ENABLED": "1"},
+		},
+		{
+			name:    "environment contradicts the field",
+			enabled: true,
+			env:     map[string]string{"DINGO_HISTORY_EXPIRY_ENABLED": "false"},
+			wantErr: true,
+		},
+		{
+			name: "enabled only through the prefixed name",
+			env: map[string]string{
+				"CARDANO_HISTORYEXPIRY_DINGO_HISTORY_EXPIRY_ENABLED": "true",
+			},
+			wantErr: true,
+		},
+		{
+			name:    "prefixed name restates the field",
+			enabled: true,
+			env: map[string]string{
+				"CARDANO_HISTORYEXPIRY_DINGO_HISTORY_EXPIRY_ENABLED": "true",
+			},
+		},
+		{
+			name:      "prefixed name contradicts the frequency",
+			enabled:   true,
+			frequency: thirtyMinutes,
+			env: map[string]string{
+				"CARDANO_HISTORYEXPIRY_DINGO_HISTORY_EXPIRY_FREQUENCY": "10m",
+			},
+			wantErr: true,
+		},
+		{
+			name: "environment restates the field being off",
+			env:  map[string]string{"DINGO_HISTORY_EXPIRY_ENABLED": "false"},
+		},
+		{
+			name:    "unparseable enabled value",
+			enabled: true,
+			env:     map[string]string{"DINGO_HISTORY_EXPIRY_ENABLED": "yes"},
+			wantErr: true,
+		},
+		{
+			name:      "environment restates the frequency",
+			enabled:   true,
+			frequency: thirtyMinutes,
+			env: map[string]string{
+				"DINGO_HISTORY_EXPIRY_FREQUENCY": "30m",
+			},
+		},
+		{
+			name:    "frequency only through the environment",
+			enabled: true,
+			env: map[string]string{
+				"DINGO_HISTORY_EXPIRY_FREQUENCY": "10m",
+			},
+			wantErr: true,
+		},
+		{
+			name:      "environment contradicts the frequency",
+			enabled:   true,
+			frequency: thirtyMinutes,
+			env: map[string]string{
+				"DINGO_HISTORY_EXPIRY_FREQUENCY": "10m",
+			},
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dn := &dingov1alpha1.DingoNode{Spec: dingov1alpha1.DingoNodeSpec{
+				Role:    dingov1alpha1.RoleRelay,
+				Network: "mainnet",
+				Image:   dingov1alpha1.ImageSpec{Tag: "0.95.0"},
+				HistoryExpiry: dingov1alpha1.HistoryExpirySpec{
+					Enabled:   tt.enabled,
+					Frequency: tt.frequency,
+				},
+				Environment: tt.env,
+			}}
+			err := validateSpec(dn)
+			if tt.wantErr {
+				require.ErrorContains(t, err, "spec.historyExpiry")
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+// Before v0.95.0 the Mithril bootstrap wrote no immutable chunk files, so
+// history expiry set through the environment alone worked there, and nodes
+// that rely on it must not be refused.
+func TestValidateSpecHistoryExpiryEnvOnOldImage(t *testing.T) {
+	dn := &dingov1alpha1.DingoNode{Spec: dingov1alpha1.DingoNodeSpec{
+		Role:        dingov1alpha1.RoleRelay,
+		Network:     "mainnet",
+		Image:       dingov1alpha1.ImageSpec{Tag: "0.94.2"},
+		Environment: map[string]string{"DINGO_HISTORY_EXPIRY_ENABLED": "true"},
+	}}
+	require.NoError(t, validateSpec(dn))
+}
+
+func TestValidateSpecChecksSpecEnv(t *testing.T) {
+	t.Parallel()
+	dn := &dingov1alpha1.DingoNode{
+		ObjectMeta: metav1.ObjectMeta{Name: "relay"},
+		Spec: dingov1alpha1.DingoNodeSpec{
+			Role:     dingov1alpha1.RoleRelay,
+			Network:  "preview",
+			Topology: validTopology,
+		},
+	}
+	require.NoError(t, validateSpec(dn))
+	dn.Spec.Env = []corev1.EnvVar{{Name: "AWS_REGION", Value: "x"}}
+	require.ErrorContains(t, validateSpec(dn), "must use valueFrom")
 }

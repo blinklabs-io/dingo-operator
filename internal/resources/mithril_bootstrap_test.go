@@ -292,6 +292,64 @@ func TestMithrilBootstrapForceResyncFailedWipeIsRetried(t *testing.T) {
 	assert.Contains(t, out2, "removing existing database")
 }
 
+// The Dingo image declares VOLUME under the data dir, so the runtime mounts a
+// volume inside the data PVC. rm cannot remove a mountpoint, so the wipe must
+// leave it alone instead of failing before the resync marker is written.
+func TestMithrilBootstrapForceResyncKeepsMountpoints(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	binDir := t.TempDir()
+	vol := filepath.Join(dataDir, "db")
+	require.NoError(t, os.Mkdir(vol, 0o755))
+	database := filepath.Join(dataDir, "metadata.sqlite")
+	stale := filepath.Join(dataDir, "stale-entry")
+	require.NoError(t, os.WriteFile(database, []byte("old"), 0o644))
+	require.NoError(t, os.WriteFile(stale, []byte("old"), 0o644))
+
+	require.NoError(t, os.WriteFile(
+		filepath.Join(binDir, "dingo"),
+		[]byte("#!/bin/sh\necho 'sync invoked'\ntouch \"$CARDANO_DATABASE_PATH/metadata.sqlite\"\n"),
+		0o755,
+	))
+	// Only the volume directory is a mountpoint.
+	require.NoError(t, os.WriteFile(
+		filepath.Join(binDir, "mountpoint"),
+		[]byte("#!/bin/sh\n[ \"$2\" = \""+vol+"\" ] && exit 0\nexit 1\n"),
+		0o755,
+	))
+	// Removing a mountpoint fails, as it does in the container.
+	require.NoError(t, os.WriteFile(
+		filepath.Join(binDir, "rm"),
+		[]byte("#!/bin/sh\nfor a in \"$@\"; do\n"+
+			"  if [ \"$a\" = \""+vol+"\" ]; then\n"+
+			"    echo \"rm: cannot remove '$a': Operation not permitted\" >&2\n"+
+			"    exit 1\n  fi\ndone\nexec /bin/rm \"$@\"\n"),
+		0o755,
+	))
+
+	cmd := exec.Command("/bin/sh", "-c", mithrilScript(t))
+	cmd.Env = append(
+		os.Environ(),
+		"PATH="+binDir+":"+os.Getenv("PATH"),
+		"CARDANO_DATABASE_PATH="+dataDir,
+		"FORCE_RESYNC=true",
+	)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	assert.Contains(t, string(out), vol, "the kept mountpoint should be logged")
+	assert.Contains(t, string(out), "sync invoked")
+	assert.False(t, exists(t, stale), "stale entry must be wiped")
+	assert.True(t, exists(t, vol), "mountpoint must be left in place")
+	assert.True(
+		t,
+		exists(t, filepath.Join(dataDir, ".mithril-force-resync-done")),
+		"the resync must be recorded",
+	)
+	data, err := os.ReadFile(database)
+	require.NoError(t, err)
+	assert.NotEqual(t, "old", string(data), "old database must be replaced")
+}
+
 func TestMithrilBootstrapStorageMode(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

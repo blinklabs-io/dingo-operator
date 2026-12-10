@@ -199,6 +199,7 @@ func (r *DingoNodeReconciler) upsertStatefulSet(
 		if sts.CreationTimestamp.IsZero() {
 			// Create: set the full spec, including immutable fields.
 			sts.Spec = desired.Spec
+			setRenderedCapability(sts, dn)
 		} else {
 			// Update: only mutable fields (selector, serviceName,
 			// volumeClaimTemplates and podManagementPolicy are immutable).
@@ -233,6 +234,7 @@ func (r *DingoNodeReconciler) upsertStatefulSet(
 				withheld = &desired.Spec.Template
 			default:
 				sts.Spec.Template = desired.Spec.Template
+				setRenderedCapability(sts, dn)
 			}
 			sts.Spec.UpdateStrategy = desired.Spec.UpdateStrategy
 			sts.Spec.MinReadySeconds = desired.Spec.MinReadySeconds
