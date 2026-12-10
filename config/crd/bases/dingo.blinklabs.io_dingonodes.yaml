@@ -1279,6 +1279,15 @@ spec:
                     maximum: 65535
                     minimum: 0
                     type: integer
+                  mcp:
+                    description: |-
+                      MCP is the Model Context Protocol listener port; zero disables it.
+                      Requires a Dingo image of v0.78.0 or later. The operator binds it on
+                      all interfaces, where Dingo's own default is loopback.
+                    format: int32
+                    maximum: 65535
+                    minimum: 0
+                    type: integer
                   mesh:
                     description: Mesh is the listener port; zero disables it.
                     format: int32

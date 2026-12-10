@@ -132,6 +132,7 @@ func apiListeners(dn *dingov1alpha1.DingoNode) []apiListener {
 		{name: "kupo", port: a.Kupo},
 		{name: "bark", port: a.Bark},
 		{name: "midnight", port: a.Midnight},
+		{name: "mcp", port: a.MCP},
 	}
 	for i := range listeners {
 		l := &listeners[i]
@@ -140,6 +141,13 @@ func apiListeners(dn *dingov1alpha1.DingoNode) []apiListener {
 		case "bark", "midnight":
 			l.portEnvs = []string{"DINGO_" + upper + "_PORT"}
 			l.hostEnv = "DINGO_" + upper + "_HOST"
+		case "mcp":
+			// MCP reads only its own host, which defaults to loopback.
+			l.portEnvs = []string{
+				"DINGO_PLUGINS_API_MCP_CONFIG_PORT",
+				"DINGO_MCP_PORT",
+			}
+			l.providerHostEnv = "DINGO_PLUGINS_API_MCP_CONFIG_HOST"
 		default:
 			l.portEnvs = []string{"DINGO_PLUGINS_API_" + upper + "_CONFIG_PORT"}
 			l.hostEnv = "CARDANO_BIND_ADDR"
@@ -448,7 +456,12 @@ func apiEnv(dn *dingov1alpha1.DingoNode) []corev1.EnvVar {
 		if l.port == 0 {
 			continue
 		}
-		env = append(env, corev1.EnvVar{Name: l.hostEnv, Value: "0.0.0.0"})
+		if l.hostEnv != "" {
+			env = append(
+				env,
+				corev1.EnvVar{Name: l.hostEnv, Value: "0.0.0.0"},
+			)
+		}
 		if l.providerHostEnv != "" {
 			env = append(
 				env,

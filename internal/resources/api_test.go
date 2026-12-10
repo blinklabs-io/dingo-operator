@@ -35,6 +35,7 @@ func apiNode() *dingov1alpha1.DingoNode {
 		Kupo:       1442,
 		Bark:       3003,
 		Midnight:   50051,
+		MCP:        8088,
 	}
 	return dn
 }
@@ -104,7 +105,11 @@ func TestAPIExposure(t *testing.T) {
 						},
 						rules[0].From,
 					)
-					assert.Equal(t, "0.0.0.0", env[l.hostEnv])
+					hostEnv := l.hostEnv
+					if hostEnv == "" {
+						hostEnv = l.providerHostEnv
+					}
+					assert.Equal(t, "0.0.0.0", env[hostEnv])
 				}
 				assert.Equal(t, "9090", env["DINGO_UTXORPC_PORT"])
 				assert.Equal(
@@ -417,7 +422,7 @@ func TestTieredServiceIsolation(t *testing.T) {
 	assert.Equal(t, int32(3001), containerPorts(dn)[0].HostPort)
 	private := BuildPrivateService(dn)
 	assert.Equal(t, corev1.ServiceTypeClusterIP, private.Spec.Type)
-	require.Len(t, private.Spec.Ports, 7)
+	require.Len(t, private.Spec.Ports, 8)
 	for _, p := range private.Spec.Ports {
 		assert.NotEqual(t, "relay", p.Name)
 		assert.NotEqual(t, "metrics", p.Name)
@@ -739,4 +744,82 @@ func TestBarkIngressSeparateFromAPIs(t *testing.T) {
 		dn.Spec.APIs.BarkIngressFrom = []networkingv1.NetworkPolicyPeer{{}}
 		require.ErrorContains(t, ValidateAPIs(dn), "apis.barkIngressFrom[0]")
 	})
+}
+
+// TestAPIMCPListener pins that an MCP port reaches Dingo on all interfaces,
+// is published like the other APIs, and runs in core mode.
+func TestAPIMCPListener(t *testing.T) {
+	t.Parallel()
+	dn := relayNode()
+	dn.Spec.APIs = &dingov1alpha1.APISpec{MCP: 8088}
+	require.NoError(t, ValidateAPIs(dn))
+
+	env := envMap(dn, RenderOptions{})
+	assert.Equal(t, "8088", env["DINGO_PLUGINS_API_MCP_CONFIG_PORT"])
+	assert.Equal(t, "8088", env["DINGO_MCP_PORT"])
+	assert.Equal(t, "0.0.0.0", env["DINGO_PLUGINS_API_MCP_CONFIG_HOST"])
+	assert.NotContains(t, env, "CARDANO_BIND_ADDR")
+
+	found := false
+	for _, p := range BuildClientService(dn).Spec.Ports {
+		if p.Name == "mcp" {
+			found = true
+			assert.Equal(t, int32(8088), p.Port)
+		}
+	}
+	assert.True(t, found, "client Service has no mcp port")
+	rules := rulesForPort(BuildNetworkPolicy(dn), 8088)
+	require.Len(t, rules, 1)
+	assert.Equal(t, labelledClientPeers(APIAccessLabel), rules[0].From)
+}
+
+func TestAPIMCPValidation(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		mutate  func(*dingov1alpha1.DingoNode)
+		wantErr string
+	}{
+		{
+			name: "port only through the environment",
+			mutate: func(dn *dingov1alpha1.DingoNode) {
+				dn.Spec.APIs = nil
+				dn.Spec.Environment = map[string]string{
+					"DINGO_PLUGINS_API_MCP_CONFIG_PORT": "8088",
+				}
+			},
+		},
+		{
+			name: "loopback host",
+			mutate: func(dn *dingov1alpha1.DingoNode) {
+				dn.Spec.Environment = map[string]string{
+					"DINGO_PLUGINS_API_MCP_CONFIG_HOST": "127.0.0.1",
+				}
+			},
+			wantErr: "DINGO_PLUGINS_API_MCP_CONFIG_HOST must be 0.0.0.0",
+		},
+		{
+			name: "legacy port disagrees",
+			mutate: func(dn *dingov1alpha1.DingoNode) {
+				dn.Spec.Environment = map[string]string{
+					"DINGO_MCP_PORT": "9999",
+				}
+			},
+			wantErr: "disagrees with the mcp API port",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dn := relayNode()
+			dn.Spec.APIs = &dingov1alpha1.APISpec{MCP: 8088}
+			tc.mutate(dn)
+			err := ValidateAPIs(dn)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
 }

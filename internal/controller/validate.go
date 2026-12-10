@@ -120,6 +120,13 @@ func validateSpec(dn *dingov1alpha1.DingoNode) error {
 
 	// An image that predates the tracing options would ignore them, leaving a
 	// node that reports tracing as configured while exporting nothing.
+	if a := dn.Spec.APIs; a != nil && a.MCP != 0 && !resources.SupportsMCP(dn) {
+		return fmt.Errorf(
+			"spec.apis.mcp requires a Dingo image of v0.%d.0 or later; set %s",
+			resources.MinMCPMinor,
+			imageVersionField(dn),
+		)
+	}
 	if dn.Spec.Tracing.Enabled && !resources.SupportsTracing(dn) {
 		return fmt.Errorf(
 			"spec.tracing requires a Dingo image of v0.82.0 or later; set %s",

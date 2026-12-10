@@ -671,6 +671,13 @@ type APISpec struct {
 	// +kubebuilder:validation:Maximum=65535
 	// +optional
 	Midnight int32 `json:"midnight,omitempty"`
+	// MCP is the Model Context Protocol listener port; zero disables it.
+	// Requires a Dingo image of v0.78.0 or later. The operator binds it on
+	// all interfaces, where Dingo's own default is loopback.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=65535
+	// +optional
+	MCP int32 `json:"mcp,omitempty"`
 	// IngressFrom grants access to enabled API ports using standard NetworkPolicy
 	// peers. When empty, only clients labelled dingo.blinklabs.io/api=allowed
 	// are admitted; cross-namespace clients must label their namespace too.

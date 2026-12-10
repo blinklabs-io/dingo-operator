@@ -911,6 +911,8 @@ image supporting the selected APIs (the six-listener configuration below targets
 Dingo 0.83.0 or later). API mode needs more storage and memory than core mode.
 Midnight also enables its indexer; custom networks need their Midnight parameters
 in the environment, while supported named networks use Dingo's defaults.
+`apis.mcp` serves Dingo's Model Context Protocol server (Dingo 0.78.0 or later).
+The operator binds it on all interfaces, where Dingo's own default is loopback.
 
 ```yaml
 spec:

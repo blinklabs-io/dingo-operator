@@ -886,3 +886,26 @@ func TestValidateSpecAutoRotationSecretSignerAllowMainnet(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateSpecMCPImage(t *testing.T) {
+	t.Parallel()
+	spec := func(tag string) *dingov1alpha1.DingoNode {
+		return &dingov1alpha1.DingoNode{Spec: dingov1alpha1.DingoNodeSpec{
+			Role:    dingov1alpha1.RoleRelay,
+			Network: "mainnet",
+			APIs:    &dingov1alpha1.APISpec{MCP: 8088},
+			Image:   dingov1alpha1.ImageSpec{Tag: tag},
+		}}
+	}
+	require.NoError(t, validateSpec(spec("")))
+	require.ErrorContains(
+		t,
+		validateSpec(spec("0.77.0")),
+		"spec.apis.mcp requires a Dingo image of v0.78.0 or later",
+	)
+	require.NoError(t, validateSpec(spec("0.78.0")))
+
+	disabled := spec("0.77.0")
+	disabled.Spec.APIs.MCP = 0
+	require.NoError(t, validateSpec(disabled))
+}
