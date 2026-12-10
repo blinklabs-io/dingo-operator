@@ -693,6 +693,12 @@ func checksumData(data map[string][]byte) string {
 // parses them (strconv.ParseBool, time.ParseDuration). Images before v0.95.0
 // are exempt: their bootstrap writes no chunk files, so expiry set in the
 // environment alone works there.
+// historyExpiryEnvNames returns the two names Dingo reads a history expiry
+// setting from: the bare name and the one nested under its config section.
+func historyExpiryEnvNames(name string) []string {
+	return []string{name, "CARDANO_HISTORYEXPIRY_" + name}
+}
+
 func validateHistoryExpiryEnv(dn *dingov1alpha1.DingoNode) error {
 	if !resources.SupportsHistoryExpiry(dn) {
 		return nil
@@ -705,17 +711,31 @@ func validateHistoryExpiryEnv(dn *dingov1alpha1.DingoNode) error {
 			key,
 		)
 	}
-	if value, ok := dn.Spec.Environment[resources.HistoryExpiryEnabledEnv]; ok {
+	// Dingo also reads each setting under its nested prefixed name, which
+	// takes precedence over the bare name.
+	enabledNames := historyExpiryEnvNames(resources.HistoryExpiryEnabledEnv)
+	for _, key := range enabledNames {
+		value, ok := dn.Spec.Environment[key]
+		if !ok {
+			continue
+		}
 		enabled, err := strconv.ParseBool(value)
 		if err != nil || enabled != h.Enabled {
-			return mismatch(resources.HistoryExpiryEnabledEnv)
+			return mismatch(key)
 		}
 	}
-	if value, ok := dn.Spec.Environment[resources.HistoryExpiryFrequencyEnv]; ok {
+	frequencyNames := historyExpiryEnvNames(
+		resources.HistoryExpiryFrequencyEnv,
+	)
+	for _, key := range frequencyNames {
+		value, ok := dn.Spec.Environment[key]
+		if !ok {
+			continue
+		}
 		frequency, err := time.ParseDuration(value)
 		if err != nil || h.Frequency == nil ||
 			frequency != h.Frequency.Duration {
-			return mismatch(resources.HistoryExpiryFrequencyEnv)
+			return mismatch(key)
 		}
 	}
 	return nil

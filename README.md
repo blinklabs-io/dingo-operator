@@ -905,8 +905,9 @@ spec:
 - The operator passes the setting to the Mithril bootstrap as well as to the
   node, so a fresh volume bootstraps ready for expiry. Set it here rather than
   in `spec.environment`. The environment reaches only the node, and on
-  Dingo v0.95.0 and later the operator rejects `DINGO_HISTORY_EXPIRY_*` there
-  unless they match this field.
+  Dingo v0.95.0 and later the operator rejects `DINGO_HISTORY_EXPIRY_*` there,
+  and the same names under the `CARDANO_HISTORYEXPIRY_` prefix, unless they
+  match this field.
 - Turning it on for a node that already has data needs a resync: Dingo
   refuses expiry over the immutable chunk files every node without expiry
   writes. Set `mithril.forceResync: true` in the same change. The wipe runs

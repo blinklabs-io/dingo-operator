@@ -944,6 +944,29 @@ func TestValidateSpecHistoryExpiryEnv(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name: "enabled only through the prefixed name",
+			env: map[string]string{
+				"CARDANO_HISTORYEXPIRY_DINGO_HISTORY_EXPIRY_ENABLED": "true",
+			},
+			wantErr: true,
+		},
+		{
+			name:    "prefixed name restates the field",
+			enabled: true,
+			env: map[string]string{
+				"CARDANO_HISTORYEXPIRY_DINGO_HISTORY_EXPIRY_ENABLED": "true",
+			},
+		},
+		{
+			name:      "prefixed name contradicts the frequency",
+			enabled:   true,
+			frequency: thirtyMinutes,
+			env: map[string]string{
+				"CARDANO_HISTORYEXPIRY_DINGO_HISTORY_EXPIRY_FREQUENCY": "10m",
+			},
+			wantErr: true,
+		},
+		{
 			name: "environment restates the field being off",
 			env:  map[string]string{"DINGO_HISTORY_EXPIRY_ENABLED": "false"},
 		},
