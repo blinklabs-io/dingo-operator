@@ -33,7 +33,8 @@ const (
 )
 
 // StorageMode selects how much data Dingo persists. "core" is sufficient for
-// relays and block producers; "api" is only needed to serve Blockfrost/UTxORPC.
+// relays, block producers, UTxO RPC and Bark; "api" is needed to serve
+// Blockfrost, Kupo, Mesh or Midnight.
 // +kubebuilder:validation:Enum=core;api
 type StorageMode string
 
@@ -650,8 +651,9 @@ type RelayServiceSpec struct {
 	IngressFrom []networkingv1.NetworkPolicyPeer `json:"ingressFrom,omitempty"`
 }
 
-// APISpec configures API listeners and their cluster access. API listeners
-// require storageMode=api. Ports also configure the container and Services.
+// APISpec configures API listeners and their cluster access. Blockfrost, Kupo,
+// Mesh and Midnight require storageMode=api; UTxO RPC and Bark also run in
+// core mode. Ports also configure the container and Services.
 type APISpec struct {
 	// UTxORPC is the listener port; zero disables it.
 	// +kubebuilder:validation:Minimum=0
@@ -683,12 +685,27 @@ type APISpec struct {
 	// +kubebuilder:validation:Maximum=65535
 	// +optional
 	Midnight int32 `json:"midnight,omitempty"`
+	// MCP is the Model Context Protocol listener port; zero disables it.
+	// Requires a Dingo image of v0.92.4 or later. The operator binds it on
+	// all interfaces, where Dingo's own default is loopback.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=65535
+	// +optional
+	MCP int32 `json:"mcp,omitempty"`
 	// IngressFrom grants access to enabled API ports using standard NetworkPolicy
 	// peers. When empty, only clients labelled dingo.blinklabs.io/api=allowed
 	// are admitted; cross-namespace clients must label their namespace too.
-	// This does not grant node-to-client, metrics, or relay access.
+	// This does not grant Bark, node-to-client, metrics, or relay access.
 	// +optional
 	IngressFrom []networkingv1.NetworkPolicyPeer `json:"ingressFrom,omitempty"`
+	// BarkIngressFrom grants access to the Bark port using standard
+	// NetworkPolicy peers. Bark serves node management services alongside
+	// ArchiveService and is meant to stay private, so it never shares the
+	// other APIs' peers. When empty, only clients labelled
+	// dingo.blinklabs.io/bark=allowed are admitted; cross-namespace clients
+	// must label their namespace too.
+	// +optional
+	BarkIngressFrom []networkingv1.NetworkPolicyPeer `json:"barkIngressFrom,omitempty"`
 	// UTxORPCTLSSecretRef mounts tls.crt and tls.key from a TLS Secret for UTxORPC.
 	// The Secret is mounted read-only and its contents never enter environment variables.
 	// +kubebuilder:validation:MaxLength=253

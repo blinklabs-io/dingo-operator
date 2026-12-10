@@ -35,6 +35,7 @@ func apiNode() *dingov1alpha1.DingoNode {
 		Kupo:       1442,
 		Bark:       3003,
 		Midnight:   50051,
+		MCP:        8088,
 	}
 	return dn
 }
@@ -73,6 +74,10 @@ func TestAPIExposure(t *testing.T) {
 						}
 						assert.True(t, found, l.name)
 					}
+					label := "dingo.blinklabs.io/api"
+					if l.name == "bark" {
+						label = "dingo.blinklabs.io/bark"
+					}
 					rules := rulesForPort(BuildNetworkPolicy(dn), int(l.port))
 					require.Len(t, rules, 1)
 					assert.Equal(
@@ -81,26 +86,30 @@ func TestAPIExposure(t *testing.T) {
 							{
 								PodSelector: &metav1.LabelSelector{
 									MatchLabels: map[string]string{
-										"dingo.blinklabs.io/api": "allowed",
+										label: "allowed",
 									},
 								},
 							},
 							{
 								NamespaceSelector: &metav1.LabelSelector{
 									MatchLabels: map[string]string{
-										"dingo.blinklabs.io/api": "allowed",
+										label: "allowed",
 									},
 								},
 								PodSelector: &metav1.LabelSelector{
 									MatchLabels: map[string]string{
-										"dingo.blinklabs.io/api": "allowed",
+										label: "allowed",
 									},
 								},
 							},
 						},
 						rules[0].From,
 					)
-					assert.Equal(t, "0.0.0.0", env[l.hostEnv])
+					hostEnv := l.hostEnv
+					if hostEnv == "" {
+						hostEnv = l.providerHostEnv
+					}
+					assert.Equal(t, "0.0.0.0", env[hostEnv])
 				}
 				assert.Equal(t, "9090", env["DINGO_UTXORPC_PORT"])
 				assert.Equal(
@@ -413,7 +422,7 @@ func TestTieredServiceIsolation(t *testing.T) {
 	assert.Equal(t, int32(3001), containerPorts(dn)[0].HostPort)
 	private := BuildPrivateService(dn)
 	assert.Equal(t, corev1.ServiceTypeClusterIP, private.Spec.Type)
-	require.Len(t, private.Spec.Ports, 7)
+	require.Len(t, private.Spec.Ports, 8)
 	for _, p := range private.Spec.Ports {
 		assert.NotEqual(t, "relay", p.Name)
 		assert.NotEqual(t, "metrics", p.Name)
@@ -616,4 +625,248 @@ func TestAPIBlockfrostHostWithAuthToken(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAPIStorageModeByListener pins which listeners need api storage mode.
+// Dingo runs UTxO RPC and Bark in core mode; Blockfrost, Kupo, Mesh and
+// Midnight read the IndexerDB, which only api mode keeps.
+func TestAPIStorageModeByListener(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		apis    *dingov1alpha1.APISpec
+		env     map[string]string
+		wantErr string
+	}{
+		{name: "bark in core mode", apis: &dingov1alpha1.APISpec{Bark: 3003}},
+		{
+			name: "utxorpc in core mode",
+			apis: &dingov1alpha1.APISpec{UTxORPC: 9090},
+		},
+		{
+			name: "bark and utxorpc in core mode with a core override",
+			apis: &dingov1alpha1.APISpec{Bark: 3003, UTxORPC: 9090},
+			env:  map[string]string{"DINGO_STORAGE_MODE": "core"},
+		},
+		{
+			name:    "blockfrost in core mode",
+			apis:    &dingov1alpha1.APISpec{Blockfrost: 3000},
+			wantErr: "blockfrost API requires spec.storageMode=api",
+		},
+		{
+			name:    "kupo in core mode",
+			apis:    &dingov1alpha1.APISpec{Kupo: 1442},
+			wantErr: "kupo API requires spec.storageMode=api",
+		},
+		{
+			name:    "mesh in core mode",
+			apis:    &dingov1alpha1.APISpec{Mesh: 8080},
+			wantErr: "mesh API requires spec.storageMode=api",
+		},
+		{
+			name:    "midnight in core mode",
+			apis:    &dingov1alpha1.APISpec{Midnight: 50051},
+			wantErr: "midnight API requires spec.storageMode=api",
+		},
+		{
+			name: "bark port only through the environment",
+			env:  map[string]string{"DINGO_BARK_PORT": "3003"},
+		},
+		{
+			name: "blockfrost port only through the environment",
+			env: map[string]string{
+				"DINGO_PLUGINS_API_BLOCKFROST_CONFIG_PORT": "3000",
+			},
+			wantErr: "blockfrost API requires spec.storageMode=api",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dn := relayNode()
+			dn.Spec.StorageMode = dingov1alpha1.StorageModeCore
+			dn.Spec.APIs = tc.apis
+			dn.Spec.Environment = tc.env
+			err := ValidateAPIs(dn)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
+
+// TestBarkIngressSeparateFromAPIs pins that Bark is reached only by its own
+// peers: the API grant never opens it, and barkIngressFrom never opens the
+// other APIs.
+func TestBarkIngressSeparateFromAPIs(t *testing.T) {
+	t.Parallel()
+	gateway := []networkingv1.NetworkPolicyPeer{{
+		PodSelector: &metav1.LabelSelector{
+			MatchLabels: map[string]string{"app": "gateway"},
+		},
+	}}
+	archiveClients := []networkingv1.NetworkPolicyPeer{{
+		PodSelector: &metav1.LabelSelector{
+			MatchLabels: map[string]string{"app": "archive-client"},
+		},
+	}}
+
+	t.Run("defaults to the bark label", func(t *testing.T) {
+		t.Parallel()
+		dn := apiNode()
+		dn.Spec.APIs.IngressFrom = gateway
+		policy := BuildNetworkPolicy(dn)
+		rules := rulesForPort(policy, 3003)
+		require.Len(t, rules, 1)
+		assert.Equal(t, labelledClientPeers(BarkAccessLabel), rules[0].From)
+		apiRules := rulesForPort(policy, 3000)
+		require.Len(t, apiRules, 1)
+		assert.Equal(t, gateway, apiRules[0].From)
+	})
+	t.Run("barkIngressFrom replaces the label", func(t *testing.T) {
+		t.Parallel()
+		dn := apiNode()
+		dn.Spec.APIs.BarkIngressFrom = archiveClients
+		require.NoError(t, ValidateAPIs(dn))
+		policy := BuildNetworkPolicy(dn)
+		rules := rulesForPort(policy, 3003)
+		require.Len(t, rules, 1)
+		assert.Equal(t, archiveClients, rules[0].From)
+		apiRules := rulesForPort(policy, 9090)
+		require.Len(t, apiRules, 1)
+		assert.Equal(t, labelledClientPeers(APIAccessLabel), apiRules[0].From)
+	})
+	t.Run("invalid barkIngressFrom is refused", func(t *testing.T) {
+		t.Parallel()
+		dn := apiNode()
+		dn.Spec.APIs.BarkIngressFrom = []networkingv1.NetworkPolicyPeer{{}}
+		require.ErrorContains(t, ValidateAPIs(dn), "apis.barkIngressFrom[0]")
+	})
+}
+
+// TestAPIMCPListener pins that an MCP port reaches Dingo on all interfaces,
+// is published like the other APIs, and runs in core mode.
+func TestAPIMCPListener(t *testing.T) {
+	t.Parallel()
+	dn := relayNode()
+	dn.Spec.APIs = &dingov1alpha1.APISpec{MCP: 8088}
+	require.NoError(t, ValidateAPIs(dn))
+
+	env := envMap(dn, RenderOptions{})
+	assert.Equal(t, "8088", env["DINGO_PLUGINS_API_MCP_CONFIG_PORT"])
+	assert.Equal(t, "8088", env["DINGO_MCP_PORT"])
+	assert.Equal(t, "0.0.0.0", env["DINGO_PLUGINS_API_MCP_CONFIG_HOST"])
+	assert.NotContains(t, env, "CARDANO_BIND_ADDR")
+
+	found := false
+	for _, p := range BuildClientService(dn).Spec.Ports {
+		if p.Name == "mcp" {
+			found = true
+			assert.Equal(t, int32(8088), p.Port)
+		}
+	}
+	assert.True(t, found, "client Service has no mcp port")
+	rules := rulesForPort(BuildNetworkPolicy(dn), 8088)
+	require.Len(t, rules, 1)
+	assert.Equal(t, labelledClientPeers(APIAccessLabel), rules[0].From)
+}
+
+func TestAPIMCPValidation(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		mutate  func(*dingov1alpha1.DingoNode)
+		wantErr string
+	}{
+		{
+			name: "port only through the environment",
+			mutate: func(dn *dingov1alpha1.DingoNode) {
+				dn.Spec.APIs = nil
+				dn.Spec.Environment = map[string]string{
+					"DINGO_PLUGINS_API_MCP_CONFIG_PORT": "8088",
+				}
+			},
+		},
+		{
+			name: "loopback host",
+			mutate: func(dn *dingov1alpha1.DingoNode) {
+				dn.Spec.Environment = map[string]string{
+					"DINGO_PLUGINS_API_MCP_CONFIG_HOST": "127.0.0.1",
+				}
+			},
+			wantErr: "DINGO_PLUGINS_API_MCP_CONFIG_HOST must be 0.0.0.0",
+		},
+		{
+			name: "legacy port disagrees",
+			mutate: func(dn *dingov1alpha1.DingoNode) {
+				dn.Spec.Environment = map[string]string{
+					"DINGO_MCP_PORT": "9999",
+				}
+			},
+			wantErr: "disagrees with the mcp API port",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dn := relayNode()
+			dn.Spec.APIs = &dingov1alpha1.APISpec{MCP: 8088}
+			tc.mutate(dn)
+			err := ValidateAPIs(dn)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
+
+// TestAPIMCPNotRenderedWhenDisabled pins that a node with spec.apis but no MCP
+// port gets no MCP variables: Dingo's MCP port already defaults to 0, and an
+// image without MCP must not be handed them.
+func TestAPIMCPNotRenderedWhenDisabled(t *testing.T) {
+	t.Parallel()
+	dn := relayNode()
+	dn.Spec.APIs = &dingov1alpha1.APISpec{Kupo: 1442}
+	env := envMap(dn, RenderOptions{})
+	assert.NotContains(t, env, "DINGO_PLUGINS_API_MCP_CONFIG_PORT")
+	assert.NotContains(t, env, "DINGO_MCP_PORT")
+	assert.NotContains(t, env, "DINGO_PLUGINS_API_MCP_CONFIG_HOST")
+}
+
+// TestServedAPIPortsFollowTheLiveTemplate pins that, while a pod template is
+// held, the API ports the Services and policy use are the ones the running pod
+// serves. Moving Bark off 3003 and giving that port to UTxO RPC must not admit
+// API clients to the Bark listener the held pod still runs there.
+func TestServedAPIPortsFollowTheLiveTemplate(t *testing.T) {
+	t.Parallel()
+	dn := apiNode()
+	live := BuildStatefulSet(dn, RenderOptions{}).Spec.Template
+
+	moved := apiNode()
+	moved.Spec.APIs.Bark = 3004
+	moved.Spec.APIs.UTxORPC = 3003
+	moved.Spec.APIs.MCP = 0
+	served := WithServedAPIPorts(moved, live)
+
+	policy := BuildNetworkPolicy(served)
+	rules := rulesForPort(policy, 3003)
+	require.Len(t, rules, 1)
+	assert.Equal(t, labelledClientPeers(BarkAccessLabel), rules[0].From)
+	assert.Empty(t, rulesForPort(policy, 3004))
+	assert.Len(t, rulesForPort(policy, 9090), 1)
+	assert.Len(t, rulesForPort(policy, 8088), 1)
+	assert.Equal(t, int32(3004), moved.Spec.APIs.Bark, "spec is not mutated")
+
+	t.Run("an unchanged template keeps the node", func(t *testing.T) {
+		t.Parallel()
+		assert.Same(t, dn, WithServedAPIPorts(dn, live))
+	})
+	t.Run("a template without the container keeps the node", func(t *testing.T) {
+		t.Parallel()
+		assert.Same(t, moved, WithServedAPIPorts(moved, corev1.PodTemplateSpec{}))
+	})
 }

@@ -888,6 +888,47 @@ func TestValidateSpecAutoRotationSecretSignerAllowMainnet(t *testing.T) {
 	}
 }
 
+func TestValidateSpecMCPImage(t *testing.T) {
+	t.Parallel()
+	spec := func(tag string) *dingov1alpha1.DingoNode {
+		return &dingov1alpha1.DingoNode{Spec: dingov1alpha1.DingoNodeSpec{
+			Role:    dingov1alpha1.RoleRelay,
+			Network: "mainnet",
+			APIs:    &dingov1alpha1.APISpec{MCP: 8088},
+			Image:   dingov1alpha1.ImageSpec{Tag: tag},
+		}}
+	}
+	// The default image predates v0.92.4.
+	require.ErrorContains(t, validateSpec(spec("")), "v0.92.4 or later")
+	require.NoError(t, validateSpec(spec("0.93.0")))
+	// Before v0.92.4 Dingo refuses a non-loopback MCP bind without an auth
+	// token and server TLS, and the operator binds MCP on all interfaces.
+	require.ErrorContains(
+		t,
+		validateSpec(spec("0.92.3")),
+		"the MCP API requires a Dingo image of v0.92.4 or later",
+	)
+	require.NoError(t, validateSpec(spec("0.92.4")))
+
+	disabled := spec("0.92.3")
+	disabled.Spec.APIs.MCP = 0
+	require.NoError(t, validateSpec(disabled))
+
+	for _, key := range []string{
+		"DINGO_PLUGINS_API_MCP_CONFIG_PORT",
+		"DINGO_MCP_PORT",
+	} {
+		envOnly := spec("0.92.3")
+		envOnly.Spec.APIs = nil
+		envOnly.Spec.Environment = map[string]string{key: "8088"}
+		require.ErrorContains(
+			t, validateSpec(envOnly), "v0.92.4 or later", key,
+		)
+		envOnly.Spec.Environment[key] = "0"
+		require.NoError(t, validateSpec(envOnly), key)
+	}
+}
+
 func TestValidateSpecHistoryExpiryImage(t *testing.T) {
 	spec := func(tag string) *dingov1alpha1.DingoNode {
 		return &dingov1alpha1.DingoNode{Spec: dingov1alpha1.DingoNodeSpec{

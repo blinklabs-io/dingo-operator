@@ -951,6 +951,8 @@ image supporting the selected APIs (the six-listener configuration below targets
 Dingo 0.83.0 or later). API mode needs more storage and memory than core mode.
 Midnight also enables its indexer; custom networks need their Midnight parameters
 in the environment, while supported named networks use Dingo's defaults.
+`apis.mcp` serves Dingo's Model Context Protocol server (Dingo 0.92.4 or later; earlier releases refuse a non-loopback MCP bind).
+The operator binds it on all interfaces, where Dingo's own default is loopback.
 
 ```yaml
 spec:
@@ -1005,7 +1007,14 @@ The managed NetworkPolicy admits only enabled API ports. `apis.ingressFrom` uses
 standard NetworkPolicy peers; each peer's namespace and pod selectors are ANDed.
 With no explicit peers, API clients must carry `dingo.blinklabs.io/api=allowed` on
 their pod and, for cross-namespace access, their namespace too. This grants no
-NtC or metrics access. Existing NtC and metrics opt-ins remain separate. Network
+Bark, NtC or metrics access. Existing NtC and metrics opt-ins remain separate.
+
+Bark carries node management services (snapshot, restore, truncate, stop,
+restart, events) next to ArchiveService and is meant to stay private, so it has
+its own grant: `apis.barkIngressFrom`, or with no explicit peers
+`dingo.blinklabs.io/bark=allowed` on the client pod (and namespace, across
+namespaces). The API grant never opens Bark. To offer ArchiveService more
+widely, put a proxy in front that forwards only ArchiveService. Network
 isolation requires a CNI that enforces NetworkPolicy; APIs still need application
 authentication or an authenticated gateway where appropriate.
 
@@ -1042,7 +1051,9 @@ always one pod); a node scaled to zero keeps its headless name.
 Publish the relay elsewhere with `relayService.hostPort` (the container's host
 port) or `relayService.nodePort` on a NodePort or
 LoadBalancer Service.
-Core storage mode is rejected only when an API listener is enabled. Kupo uses
+Core storage mode is rejected only when Blockfrost, Kupo, Mesh or Midnight is
+enabled; UTxO RPC and Bark run in either mode, so a core-mode archive node can
+serve Bark. Kupo uses
 `DINGO_PLUGINS_API_KUPO_CONFIG_PORT`.
 
 Set `apis.utxorpcTLSSecretRef` to mount `tls.crt` and `tls.key` from an existing

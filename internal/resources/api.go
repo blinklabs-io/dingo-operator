@@ -29,9 +29,16 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// APIAccessLabel grants access to enabled APIs. Cross-namespace clients must
-// carry the label on both their pod and namespace.
+// APIAccessLabel grants access to enabled APIs other than Bark.
+// Cross-namespace clients must carry the label on both their pod and
+// namespace.
 const APIAccessLabel = "dingo.blinklabs.io/api"
+
+// BarkAccessLabel grants access to the Bark port, which carries node
+// management services as well as ArchiveService and is meant to stay
+// private. Cross-namespace clients must carry the label on both their pod and
+// namespace.
+const BarkAccessLabel = "dingo.blinklabs.io/bark"
 
 const (
 	apiTLSVolume = "api-tls"
@@ -113,6 +120,84 @@ func blockfrostHostRefused(dn *dingov1alpha1.DingoNode) bool {
 	return mode != "server"
 }
 
+// WithServedAPIPorts returns dn with each API listener at the port the live
+// pod template serves, for the Services and the policy to follow while the
+// template is held: a spec port change the pod does not run yet must not point
+// one listener's peers at another listener's port. It returns dn itself when
+// the ports already match or the template has no node container.
+func WithServedAPIPorts(
+	dn *dingov1alpha1.DingoNode,
+	tmpl corev1.PodTemplateSpec,
+) *dingov1alpha1.DingoNode {
+	var env map[string]string
+	for _, c := range tmpl.Spec.Containers {
+		if c.Name == containerName {
+			env = make(map[string]string, len(c.Env))
+			for _, e := range c.Env {
+				env[e.Name] = e.Value
+			}
+		}
+	}
+	if env == nil {
+		return dn
+	}
+	apis := dingov1alpha1.APISpec{}
+	if dn.Spec.APIs != nil {
+		apis = *dn.Spec.APIs
+	}
+	changed := false
+	for _, l := range apiListeners(dn) {
+		var live int32
+		for _, key := range l.portEnvs {
+			if value, ok := env[key]; ok {
+				if n, err := strconv.ParseInt(value, 10, 32); err == nil &&
+					n >= 0 && n <= 65535 {
+					live = int32(n)
+				}
+				break
+			}
+		}
+		if live == l.port {
+			continue
+		}
+		changed = true
+		switch l.name {
+		case "utxorpc":
+			apis.UTxORPC = live
+		case "blockfrost":
+			apis.Blockfrost = live
+		case "mesh":
+			apis.Mesh = live
+		case "kupo":
+			apis.Kupo = live
+		case "bark":
+			apis.Bark = live
+		case "midnight":
+			apis.Midnight = live
+		case "mcp":
+			apis.MCP = live
+		}
+	}
+	if !changed {
+		return dn
+	}
+	// A shallow copy suffices: the builders only read the spec.
+	served := *dn
+	served.Spec.APIs = &apis
+	return &served
+}
+
+// MCPEnabled reports whether the node serves the MCP API, from spec.apis.mcp
+// or, without spec.apis, from its port in the environment.
+func MCPEnabled(dn *dingov1alpha1.DingoNode) bool {
+	for _, l := range apiListeners(dn) {
+		if l.name == "mcp" {
+			return l.port != 0
+		}
+	}
+	return false
+}
+
 func apiListeners(dn *dingov1alpha1.DingoNode) []apiListener {
 	a := dn.Spec.APIs
 	if a == nil {
@@ -125,6 +210,7 @@ func apiListeners(dn *dingov1alpha1.DingoNode) []apiListener {
 		{name: "kupo", port: a.Kupo},
 		{name: "bark", port: a.Bark},
 		{name: "midnight", port: a.Midnight},
+		{name: "mcp", port: a.MCP},
 	}
 	for i := range listeners {
 		l := &listeners[i]
@@ -133,6 +219,13 @@ func apiListeners(dn *dingov1alpha1.DingoNode) []apiListener {
 		case "bark", "midnight":
 			l.portEnvs = []string{"DINGO_" + upper + "_PORT"}
 			l.hostEnv = "DINGO_" + upper + "_HOST"
+		case "mcp":
+			// MCP reads only its own host, which defaults to loopback.
+			l.portEnvs = []string{
+				"DINGO_PLUGINS_API_MCP_CONFIG_PORT",
+				"DINGO_MCP_PORT",
+			}
+			l.providerHostEnv = "DINGO_PLUGINS_API_MCP_CONFIG_HOST"
 		default:
 			l.portEnvs = []string{"DINGO_PLUGINS_API_" + upper + "_CONFIG_PORT"}
 			l.hostEnv = "CARDANO_BIND_ADDR"
@@ -159,6 +252,18 @@ func apiListeners(dn *dingov1alpha1.DingoNode) []apiListener {
 	return listeners
 }
 
+// listenerNeedsAPIMode reports whether Dingo serves the listener only in api
+// storage mode. Blockfrost, Kupo, Mesh and Midnight read the IndexerDB, which
+// core mode does not keep; UTxO RPC and Bark run in either mode. Dingo
+// refuses a mismatch at startup; this reports it at admission instead.
+func listenerNeedsAPIMode(name string) bool {
+	switch name {
+	case "blockfrost", "kupo", "mesh", "midnight":
+		return true
+	}
+	return false
+}
+
 // ValidateAPIs rejects listener/Service disagreement before resources are changed.
 func ValidateAPIs(dn *dingov1alpha1.DingoNode) error {
 	if err := validateRelayPort(dn); err != nil {
@@ -177,12 +282,18 @@ func ValidateAPIs(dn *dingov1alpha1.DingoNode) error {
 		if err := validateIngressPeers("apis.ingressFrom", a.IngressFrom); err != nil {
 			return err
 		}
+		if err := validateIngressPeers(
+			"apis.barkIngressFrom",
+			a.BarkIngressFrom,
+		); err != nil {
+			return err
+		}
 	}
 	used := map[int32]string{
 		RelayPort(dn): "relay", PortNodeToClient: "private",
 		portMetrics: "metrics", portHealth: "health",
 	}
-	anyEnabled := false
+	needsAPIMode := ""
 	for _, l := range apiListeners(dn) {
 		for _, key := range l.portEnvs {
 			if value, ok := dn.Spec.Environment[key]; ok {
@@ -208,7 +319,9 @@ func ValidateAPIs(dn *dingov1alpha1.DingoNode) error {
 		if l.port == 0 {
 			continue
 		}
-		anyEnabled = true
+		if needsAPIMode == "" && listenerNeedsAPIMode(l.name) {
+			needsAPIMode = l.name
+		}
 		if other, ok := used[l.port]; ok {
 			return fmt.Errorf("%s API port conflicts with %s", l.name, other)
 		}
@@ -230,14 +343,17 @@ func ValidateAPIs(dn *dingov1alpha1.DingoNode) error {
 			}
 		}
 	}
-	if anyEnabled {
+	if needsAPIMode != "" {
 		if storageMode(dn) != "api" {
-			return errors.New("API listeners require spec.storageMode=api")
+			return fmt.Errorf(
+				"%s API requires spec.storageMode=api", needsAPIMode,
+			)
 		}
 		if v, ok := dn.Spec.Environment["DINGO_STORAGE_MODE"]; ok &&
 			v != "api" {
-			return errors.New(
-				"DINGO_STORAGE_MODE must be api when API listeners are enabled",
+			return fmt.Errorf(
+				"DINGO_STORAGE_MODE must be api when the %s API is enabled",
+				needsAPIMode,
 			)
 		}
 	}
@@ -403,7 +519,9 @@ func validateManagedPortEnv(dn *dingov1alpha1.DingoNode) error {
 func apiEnv(dn *dingov1alpha1.DingoNode) []corev1.EnvVar {
 	var env []corev1.EnvVar
 	for _, l := range apiListeners(dn) {
-		if dn.Spec.APIs == nil && l.port == 0 {
+		// MCP's port already defaults to 0, so a disabled MCP needs no
+		// variables, and an image without MCP is not handed any.
+		if (dn.Spec.APIs == nil || l.name == "mcp") && l.port == 0 {
 			continue
 		}
 		for _, key := range l.portEnvs {
@@ -418,7 +536,12 @@ func apiEnv(dn *dingov1alpha1.DingoNode) []corev1.EnvVar {
 		if l.port == 0 {
 			continue
 		}
-		env = append(env, corev1.EnvVar{Name: l.hostEnv, Value: "0.0.0.0"})
+		if l.hostEnv != "" {
+			env = append(
+				env,
+				corev1.EnvVar{Name: l.hostEnv, Value: "0.0.0.0"},
+			)
+		}
 		if l.providerHostEnv != "" {
 			env = append(
 				env,

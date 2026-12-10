@@ -573,6 +573,23 @@ func (r *DingoNodeReconciler) servedRelayPort(
 	return port, nil
 }
 
+// liveTemplate returns the node's live pod template, or nil when its
+// StatefulSet does not exist yet. Any other read failure is returned.
+func (r *DingoNodeReconciler) liveTemplate(
+	ctx context.Context,
+	dn *dingov1alpha1.DingoNode,
+) (*corev1.PodTemplateSpec, error) {
+	sts := &appsv1.StatefulSet{}
+	key := types.NamespacedName{Name: dn.Name, Namespace: dn.Namespace}
+	if err := r.Get(ctx, key, sts); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read statefulset %q: %w", dn.Name, err)
+	}
+	return &sts.Spec.Template, nil
+}
+
 // liveConfigChecksum returns the config-bundle checksum the live pod template
 // carries. Only a missing StatefulSet yields an empty result; every other read
 // failure is returned, since an empty checksum removes the annotation and
@@ -957,6 +974,13 @@ func (r *DingoNodeReconciler) reconcileResources(
 			shallow := *dn
 			shallow.Spec.RelayService.Port = port
 			served = &shallow
+		}
+		tmpl, err := r.liveTemplate(ctx, dn)
+		if err != nil {
+			return err
+		}
+		if tmpl != nil {
+			served = resources.WithServedAPIPorts(served, *tmpl)
 		}
 	}
 
