@@ -29,9 +29,16 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// APIAccessLabel grants access to enabled APIs. Cross-namespace clients must
-// carry the label on both their pod and namespace.
+// APIAccessLabel grants access to enabled APIs other than Bark.
+// Cross-namespace clients must carry the label on both their pod and
+// namespace.
 const APIAccessLabel = "dingo.blinklabs.io/api"
+
+// BarkAccessLabel grants access to the Bark port, which carries node
+// management services as well as ArchiveService and is meant to stay
+// private. Cross-namespace clients must carry the label on both their pod and
+// namespace.
+const BarkAccessLabel = "dingo.blinklabs.io/bark"
 
 const (
 	apiTLSVolume = "api-tls"
@@ -187,6 +194,12 @@ func ValidateAPIs(dn *dingov1alpha1.DingoNode) error {
 	}
 	if a := dn.Spec.APIs; a != nil {
 		if err := validateIngressPeers("apis.ingressFrom", a.IngressFrom); err != nil {
+			return err
+		}
+		if err := validateIngressPeers(
+			"apis.barkIngressFrom",
+			a.BarkIngressFrom,
+		); err != nil {
 			return err
 		}
 	}

@@ -965,7 +965,14 @@ The managed NetworkPolicy admits only enabled API ports. `apis.ingressFrom` uses
 standard NetworkPolicy peers; each peer's namespace and pod selectors are ANDed.
 With no explicit peers, API clients must carry `dingo.blinklabs.io/api=allowed` on
 their pod and, for cross-namespace access, their namespace too. This grants no
-NtC or metrics access. Existing NtC and metrics opt-ins remain separate. Network
+Bark, NtC or metrics access. Existing NtC and metrics opt-ins remain separate.
+
+Bark carries node management services (snapshot, restore, truncate, stop,
+restart, events) next to ArchiveService and is meant to stay private, so it has
+its own grant: `apis.barkIngressFrom`, or with no explicit peers
+`dingo.blinklabs.io/bark=allowed` on the client pod (and namespace, across
+namespaces). The API grant never opens Bark. To offer ArchiveService more
+widely, put a proxy in front that forwards only ArchiveService. Network
 isolation requires a CNI that enforces NetworkPolicy; APIs still need application
 authentication or an authenticated gateway where appropriate.
 

@@ -674,9 +674,17 @@ type APISpec struct {
 	// IngressFrom grants access to enabled API ports using standard NetworkPolicy
 	// peers. When empty, only clients labelled dingo.blinklabs.io/api=allowed
 	// are admitted; cross-namespace clients must label their namespace too.
-	// This does not grant node-to-client, metrics, or relay access.
+	// This does not grant Bark, node-to-client, metrics, or relay access.
 	// +optional
 	IngressFrom []networkingv1.NetworkPolicyPeer `json:"ingressFrom,omitempty"`
+	// BarkIngressFrom grants access to the Bark port using standard
+	// NetworkPolicy peers. Bark serves node management services alongside
+	// ArchiveService and is meant to stay private, so it never shares the
+	// other APIs' peers. When empty, only clients labelled
+	// dingo.blinklabs.io/bark=allowed are admitted; cross-namespace clients
+	// must label their namespace too.
+	// +optional
+	BarkIngressFrom []networkingv1.NetworkPolicyPeer `json:"barkIngressFrom,omitempty"`
 	// UTxORPCTLSSecretRef mounts tls.crt and tls.key from a TLS Secret for UTxORPC.
 	// The Secret is mounted read-only and its contents never enter environment variables.
 	// +kubebuilder:validation:MaxLength=253

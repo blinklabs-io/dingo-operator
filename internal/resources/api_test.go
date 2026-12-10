@@ -73,6 +73,10 @@ func TestAPIExposure(t *testing.T) {
 						}
 						assert.True(t, found, l.name)
 					}
+					label := "dingo.blinklabs.io/api"
+					if l.name == "bark" {
+						label = "dingo.blinklabs.io/bark"
+					}
 					rules := rulesForPort(BuildNetworkPolicy(dn), int(l.port))
 					require.Len(t, rules, 1)
 					assert.Equal(
@@ -81,19 +85,19 @@ func TestAPIExposure(t *testing.T) {
 							{
 								PodSelector: &metav1.LabelSelector{
 									MatchLabels: map[string]string{
-										"dingo.blinklabs.io/api": "allowed",
+										label: "allowed",
 									},
 								},
 							},
 							{
 								NamespaceSelector: &metav1.LabelSelector{
 									MatchLabels: map[string]string{
-										"dingo.blinklabs.io/api": "allowed",
+										label: "allowed",
 									},
 								},
 								PodSelector: &metav1.LabelSelector{
 									MatchLabels: map[string]string{
-										"dingo.blinklabs.io/api": "allowed",
+										label: "allowed",
 									},
 								},
 							},
@@ -686,4 +690,53 @@ func TestAPIStorageModeByListener(t *testing.T) {
 			require.ErrorContains(t, err, tc.wantErr)
 		})
 	}
+}
+
+// TestBarkIngressSeparateFromAPIs pins that Bark is reached only by its own
+// peers: the API grant never opens it, and barkIngressFrom never opens the
+// other APIs.
+func TestBarkIngressSeparateFromAPIs(t *testing.T) {
+	t.Parallel()
+	gateway := []networkingv1.NetworkPolicyPeer{{
+		PodSelector: &metav1.LabelSelector{
+			MatchLabels: map[string]string{"app": "gateway"},
+		},
+	}}
+	archiveClients := []networkingv1.NetworkPolicyPeer{{
+		PodSelector: &metav1.LabelSelector{
+			MatchLabels: map[string]string{"app": "archive-client"},
+		},
+	}}
+
+	t.Run("defaults to the bark label", func(t *testing.T) {
+		t.Parallel()
+		dn := apiNode()
+		dn.Spec.APIs.IngressFrom = gateway
+		policy := BuildNetworkPolicy(dn)
+		rules := rulesForPort(policy, 3003)
+		require.Len(t, rules, 1)
+		assert.Equal(t, labelledClientPeers(BarkAccessLabel), rules[0].From)
+		apiRules := rulesForPort(policy, 3000)
+		require.Len(t, apiRules, 1)
+		assert.Equal(t, gateway, apiRules[0].From)
+	})
+	t.Run("barkIngressFrom replaces the label", func(t *testing.T) {
+		t.Parallel()
+		dn := apiNode()
+		dn.Spec.APIs.BarkIngressFrom = archiveClients
+		require.NoError(t, ValidateAPIs(dn))
+		policy := BuildNetworkPolicy(dn)
+		rules := rulesForPort(policy, 3003)
+		require.Len(t, rules, 1)
+		assert.Equal(t, archiveClients, rules[0].From)
+		apiRules := rulesForPort(policy, 9090)
+		require.Len(t, apiRules, 1)
+		assert.Equal(t, labelledClientPeers(APIAccessLabel), apiRules[0].From)
+	})
+	t.Run("invalid barkIngressFrom is refused", func(t *testing.T) {
+		t.Parallel()
+		dn := apiNode()
+		dn.Spec.APIs.BarkIngressFrom = []networkingv1.NetworkPolicyPeer{{}}
+		require.ErrorContains(t, ValidateAPIs(dn), "apis.barkIngressFrom[0]")
+	})
 }

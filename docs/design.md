@@ -18,7 +18,10 @@ cert-manager).
 Block producers admit node-to-node ingress from same-namespace
 `topology.relayRefs` and the standard NetworkPolicy peers in
 `relayService.ingressFrom`. Relays keep unrestricted node-to-node ingress when
-that list is empty. Node-to-client, API, and metrics grants remain separate.
+that list is empty. Node-to-client, API, Bark and metrics grants remain
+separate. Bark has its own peers (`apis.barkIngressFrom`, else the
+`dingo.blinklabs.io/bark` label) because its port carries node management
+services; NetworkPolicy rules are per port, so this needs no second Service.
 
 A `relayRefs` entry naming a DingoNode renders one access point per pod
 (`<ref>-<i>.<ref>-headless`, `i < desiredReplicas`), not the headless name: a
