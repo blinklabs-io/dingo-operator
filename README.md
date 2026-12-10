@@ -600,6 +600,7 @@ spec:
   network: mainnet
   storageMode: core
   mithril: { enabled: true }
+  historyExpiry: { enabled: false }  # see "History expiry"
   topology:
     relayRefs: [relay]
     externalRelays:
@@ -879,6 +880,40 @@ reason `PeerHeightGap` instead: an upstream is at least K blocks ahead of the
 applied tip, which is lag on the same chain or a fork and not proof of
 divergence. It is held and cleared like `ChainDiverged` and ranks between
 `ChainDiverged` and `TipNotAdvancing`.
+
+### History expiry
+
+`historyExpiry.enabled` runs Dingo's local history expiry (Dingo v0.95.0 or
+later). Blocks older than the ledger's stability window lose their bodies; the
+node keeps its ledger state, block indexes, metadata, unspent outputs and the
+blocks inside the window, so it validates, follows the chain and forges as
+before on a fraction of a full-history volume. Mainnet savings have not been
+measured yet. `historyExpiry.frequency` sets how often Dingo scans (default
+one hour).
+
+```yaml
+spec:
+  role: relay
+  historyExpiry: { enabled: true }
+  mithril: { forceResync: true }   # only when the volume already has data
+```
+
+- The node can no longer serve the expired blocks. A peer that fetches them
+  gets NoBlocks, so a public relay with expiry does not help peers syncing
+  from far behind the tip. Producers and relays that follow the tip are
+  unaffected.
+- The operator passes the setting to the Mithril bootstrap as well as to the
+  node, so a fresh volume bootstraps ready for expiry. Set it here rather than
+  in `spec.environment`. The environment reaches only the node, and the
+  operator rejects `DINGO_HISTORY_EXPIRY_*` there unless they match this
+  field.
+- Turning it on for a node that already has data needs a resync: Dingo
+  refuses expiry over the immutable chunk files every node without expiry
+  writes. Set `mithril.forceResync: true` in the same change (see
+  `mithril.forceResync` for how to re-arm it later).
+- It is one-way per volume: once a volume has run with expiry, Dingo refuses
+  to start it with expiry off. Turning it off also needs a resync.
+- Size `persistence.size` for the Mithril bootstrap peak as before.
 
 ### Termination and connection draining
 
