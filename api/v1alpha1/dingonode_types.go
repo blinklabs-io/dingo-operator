@@ -237,27 +237,10 @@ type MithrilSpec struct {
 	ForceResync bool `json:"forceResync,omitempty"`
 }
 
-// HistoryExpirySpec configures Dingo's local history expiry, which replaces the
-// bodies of blocks older than the ledger's stability window with an expiry
-// marker. The node keeps its ledger state, block indexes, metadata, the
-// outputs that are still unspent and the blocks inside the window, so it
-// validates, follows the chain and forges as before on a fraction of the
-// disk. It can no longer serve the expired blocks: a peer that fetches them
-// is answered with NoBlocks, so a public relay with history expiry does not
-// help peers that sync from far behind the tip.
-//
-// Requires a Dingo image of v0.95.0 or later. The operator sets the same
-// settings on the Mithril bootstrap, which then keeps block bodies where
-// expiry can reach them instead of in immutable chunk files.
-//
-// Dingo refuses history expiry on a volume whose block bodies already moved
-// into the ImmutableDB, which every node without expiry does as it runs, so
-// enabling it on a node with existing data needs mithril.forceResync in the
-// same change. Once a volume has run with expiry, Dingo also refuses to start
-// it with expiry off, since the expired blocks are gone: turning it off again
-// needs a resync too. persistence.size must still cover the Mithril bootstrap
-// peak.
+// HistoryExpirySpec configures Dingo's local history expiry. See
+// DingoNodeSpec.HistoryExpiry.
 // +kubebuilder:validation:XValidation:rule="!has(self.frequency) || (has(self.enabled) && self.enabled)",message="frequency requires enabled=true"
+// +kubebuilder:validation:XValidation:rule="!has(self.frequency) || duration(self.frequency) > duration('0s')",message="frequency must be positive"
 type HistoryExpirySpec struct {
 	// Enabled turns history expiry on.
 	// +optional
@@ -950,7 +933,26 @@ type DingoNodeSpec struct {
 	Environment map[string]string `json:"environment,omitempty"`
 	// +optional
 	Mithril MithrilSpec `json:"mithril,omitempty"`
-	// HistoryExpiry drops block bodies older than the stability window.
+	// HistoryExpiry runs Dingo's local history expiry, which replaces the
+	// bodies of blocks older than the ledger's stability window with an expiry
+	// marker. The node keeps its ledger state, block indexes, metadata, the
+	// outputs that are still unspent and the blocks inside the window, so it
+	// validates, follows the chain and forges as before. It can no longer serve
+	// the expired blocks: a peer that fetches them is answered with NoBlocks,
+	// so a public relay with history expiry does not help peers that sync from
+	// far behind the tip.
+	//
+	// Requires a Dingo image of v0.95.0 or later. The operator sets it on the
+	// Mithril bootstrap as well as the node, so do not set
+	// DINGO_HISTORY_EXPIRY_* in spec.environment.
+	//
+	// Dingo refuses history expiry on a volume whose block bodies already moved
+	// into immutable chunk files, which a node without expiry does as it runs,
+	// so enabling it on a node with existing data needs mithril.forceResync in
+	// the same change. Dingo also records the setting on the volume: setting
+	// enabled back to false leaves expiry running, because Dingo keeps the
+	// recorded value, and only a resync turns it off. persistence.size must
+	// still cover the Mithril bootstrap peak.
 	// +optional
 	HistoryExpiry HistoryExpirySpec `json:"historyExpiry,omitempty"`
 	// +optional

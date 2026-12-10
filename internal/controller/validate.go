@@ -128,8 +128,8 @@ func validateSpec(dn *dingov1alpha1.DingoNode) error {
 		)
 	}
 
-	// An older image's Mithril bootstrap keeps immutable chunk files, which
-	// the node then refuses to expire.
+	// Expiry on an older image can drop outputs that are still unspent
+	// (blinklabs-io/dingo#6817).
 	if dn.Spec.HistoryExpiry.Enabled && !resources.SupportsHistoryExpiry(dn) {
 		return fmt.Errorf(
 			"spec.historyExpiry requires a Dingo image of v0.%d.0 or later; "+
@@ -690,8 +690,13 @@ func checksumData(data map[string][]byte) string {
 // container, not the Mithril bootstrap, so a setting made there alone leaves
 // the bootstrap keeping immutable chunk files that the node then refuses to
 // expire. Restating the field's value is harmless. Values are compared as Dingo
-// parses them (strconv.ParseBool, time.ParseDuration).
+// parses them (strconv.ParseBool, time.ParseDuration). Images before v0.95.0
+// are exempt: their bootstrap writes no chunk files, so expiry set in the
+// environment alone works there.
 func validateHistoryExpiryEnv(dn *dingov1alpha1.DingoNode) error {
+	if !resources.SupportsHistoryExpiry(dn) {
+		return nil
+	}
 	h := dn.Spec.HistoryExpiry
 	mismatch := func(key string) error {
 		return fmt.Errorf(

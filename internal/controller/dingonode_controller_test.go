@@ -2223,6 +2223,15 @@ func TestCRDHistoryExpiryFrequencyRequiresEnabled(t *testing.T) {
 		dingov1alpha1.HistoryExpirySpec{Enabled: true, Frequency: frequency})))
 	require.NoError(t, c.Create(ctx, node("unset",
 		dingov1alpha1.HistoryExpirySpec{})))
+	// Dingo refuses a negative frequency at startup, which would crash-loop
+	// the pod instead of failing at admission.
+	require.ErrorContains(t,
+		c.Create(ctx, node("negative-frequency",
+			dingov1alpha1.HistoryExpirySpec{
+				Enabled:   true,
+				Frequency: &metav1.Duration{Duration: -5 * time.Minute},
+			})),
+		"frequency must be positive")
 }
 
 func TestReconcileKeepsLegacyDataVolumeName(t *testing.T) {

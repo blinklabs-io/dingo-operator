@@ -382,10 +382,10 @@ func SupportsSigningAgent(dn *dingov1alpha1.DingoNode) bool {
 	return !ok || major > 0 || minor >= MinSigningAgentMinor
 }
 
-// MinHistoryExpiryMinor is the first 0.x release whose Mithril bootstrap
-// leaves block bodies where history expiry can reach them. On an earlier
-// release the bootstrap moves them into immutable chunk files, and the node
-// then refuses to expire them.
+// MinHistoryExpiryMinor is the first 0.x release whose history expiry keeps
+// every unspent output readable (blinklabs-io/dingo#6817). It is also the
+// release that moves block bodies into immutable chunk files unless the
+// Mithril bootstrap is told expiry is on.
 const MinHistoryExpiryMinor = 95
 
 // SupportsHistoryExpiry reports whether the selected image can honour

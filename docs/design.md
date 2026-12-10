@@ -169,8 +169,10 @@ name so the topology is never emptied. Unknown refs stay on the headless name.
   a database that holds them (its ImmutableDB state record). Expiry set through
   the environment alone therefore bootstrapped a volume the node then refused,
   which is why the environment may only restate the field. Dingo latches the
-  setting per volume (`history_expiry_active`): a volume that has run with it
-  refuses to start with it off. The operator neither wipes nor resyncs for
+  setting per volume (`history_expiry_active`). It refuses an explicit off on
+  such a volume, but the operator renders nothing when the field is false, and
+  Dingo adopts the recorded value for a setting it was not given, so the node
+  keeps expiring. The operator neither wipes nor resyncs for
   either change; `mithril.forceResync` in the same edit does.
 - `persistence.cloneFrom` pre-creates each missing data claim with a CSI
   `dataSource` (claim in the same namespace) before the StatefulSet exists for

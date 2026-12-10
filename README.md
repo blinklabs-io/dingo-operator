@@ -911,8 +911,9 @@ spec:
   refuses expiry over the immutable chunk files every node without expiry
   writes. Set `mithril.forceResync: true` in the same change (see
   `mithril.forceResync` for how to re-arm it later).
-- It is one-way per volume: once a volume has run with expiry, Dingo refuses
-  to start it with expiry off. Turning it off also needs a resync.
+- It is one-way per volume: Dingo records the setting on the volume and keeps
+  it. Setting `enabled` back to `false` leaves expiry running; only a resync
+  (`mithril.forceResync`) turns it off.
 - Size `persistence.size` for the Mithril bootstrap peak as before.
 
 ### Termination and connection draining

@@ -1000,3 +1000,16 @@ func TestValidateSpecHistoryExpiryEnv(t *testing.T) {
 		})
 	}
 }
+
+// Before v0.95.0 the Mithril bootstrap wrote no immutable chunk files, so
+// history expiry set through the environment alone worked there, and nodes
+// that rely on it must not be refused.
+func TestValidateSpecHistoryExpiryEnvOnOldImage(t *testing.T) {
+	dn := &dingov1alpha1.DingoNode{Spec: dingov1alpha1.DingoNodeSpec{
+		Role:        dingov1alpha1.RoleRelay,
+		Network:     "mainnet",
+		Image:       dingov1alpha1.ImageSpec{Tag: "0.94.2"},
+		Environment: map[string]string{"DINGO_HISTORY_EXPIRY_ENABLED": "true"},
+	}}
+	require.NoError(t, validateSpec(dn))
+}
