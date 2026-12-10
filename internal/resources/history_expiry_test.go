@@ -104,8 +104,8 @@ func TestHistoryExpiryWithoutMithrilStillRendersMain(t *testing.T) {
 	for _, c := range sts.Spec.Template.Spec.InitContainers {
 		require.NotEqual(t, mithrilInitName, c.Name)
 	}
-	assert.Equal(t, "true",
-		containerEnv(sts.Spec.Template.Spec.Containers[0])[HistoryExpiryEnabledEnv])
+	node := sts.Spec.Template.Spec.Containers[0]
+	assert.Equal(t, "true", containerEnv(node)[HistoryExpiryEnabledEnv])
 }
 
 func TestSupportsHistoryExpiry(t *testing.T) {

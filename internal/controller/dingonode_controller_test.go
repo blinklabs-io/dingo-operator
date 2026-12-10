@@ -2232,6 +2232,13 @@ func TestCRDHistoryExpiryFrequencyRequiresEnabled(t *testing.T) {
 				Frequency: &metav1.Duration{Duration: -5 * time.Minute},
 			})),
 		"frequency must be positive")
+	require.ErrorContains(t,
+		c.Create(ctx, node("zero-frequency",
+			dingov1alpha1.HistoryExpirySpec{
+				Enabled:   true,
+				Frequency: &metav1.Duration{},
+			})),
+		"frequency must be positive")
 }
 
 func TestReconcileKeepsLegacyDataVolumeName(t *testing.T) {

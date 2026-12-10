@@ -904,13 +904,16 @@ spec:
   unaffected.
 - The operator passes the setting to the Mithril bootstrap as well as to the
   node, so a fresh volume bootstraps ready for expiry. Set it here rather than
-  in `spec.environment`. The environment reaches only the node, and the
-  operator rejects `DINGO_HISTORY_EXPIRY_*` there unless they match this
-  field.
+  in `spec.environment`. The environment reaches only the node, and on
+  Dingo v0.95.0 and later the operator rejects `DINGO_HISTORY_EXPIRY_*` there
+  unless they match this field.
 - Turning it on for a node that already has data needs a resync: Dingo
   refuses expiry over the immutable chunk files every node without expiry
-  writes. Set `mithril.forceResync: true` in the same change (see
-  `mithril.forceResync` for how to re-arm it later).
+  writes. Set `mithril.forceResync: true` in the same change. The wipe runs
+  in the Mithril init container, so it needs Mithril enabled; without Mithril,
+  start the node on an empty volume instead. To wipe again later, set
+  `forceResync` to `false`, wait until a pod has restarted with it `false`,
+  then set it back to `true`.
 - It is one-way per volume: Dingo records the setting on the volume and keeps
   it. Setting `enabled` back to `false` leaves expiry running; only a resync
   (`mithril.forceResync`) turns it off.

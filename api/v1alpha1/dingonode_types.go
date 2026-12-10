@@ -943,13 +943,13 @@ type DingoNodeSpec struct {
 	// far behind the tip.
 	//
 	// Requires a Dingo image of v0.95.0 or later. The operator sets it on the
-	// Mithril bootstrap as well as the node, so do not set
-	// DINGO_HISTORY_EXPIRY_* in spec.environment.
+	// Mithril bootstrap as well as the node. spec.environment may restate
+	// DINGO_HISTORY_EXPIRY_* only with values that match this field.
 	//
 	// Dingo refuses history expiry on a volume whose block bodies already moved
 	// into immutable chunk files, which a node without expiry does as it runs,
 	// so enabling it on a node with existing data needs mithril.forceResync in
-	// the same change. Dingo also records the setting on the volume: setting
+	// the same change, with Mithril enabled. Dingo also records the setting on the volume: setting
 	// enabled back to false leaves expiry running, because Dingo keeps the
 	// recorded value, and only a resync turns it off. persistence.size must
 	// still cover the Mithril bootstrap peak.

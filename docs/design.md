@@ -162,8 +162,10 @@ name so the topology is never emptied. Unknown refs stay on the headless name.
   container is not rendered. `dingo serve` independently refuses to start
   on an incomplete sync, so a marker bug fails loudly rather than forging on
   partial state.
-- `spec.historyExpiry` is rendered into the Mithril init container as well as
-  the node, unlike `spec.environment`, which reaches only the node.
+- `spec.historyExpiry` (Dingo v0.95.0 or later) is rendered into the Mithril
+  init container as well as the node, unlike `spec.environment`, which
+  reaches only the node. A node with expiry answers NoBlocks for expired
+  blocks, so it cannot serve peers syncing from far behind the tip.
   `dingo mithril sync` decides from `DINGO_HISTORY_EXPIRY_ENABLED` whether to
   keep the immutable chunk files, and `dingo serve` refuses history expiry over
   a database that holds them (its ImmutableDB state record). Expiry set through
