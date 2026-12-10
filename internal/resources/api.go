@@ -159,6 +159,18 @@ func apiListeners(dn *dingov1alpha1.DingoNode) []apiListener {
 	return listeners
 }
 
+// listenerNeedsAPIMode reports whether Dingo serves the listener only in api
+// storage mode. Blockfrost, Kupo, Mesh and Midnight read the IndexerDB, which
+// core mode does not keep; UTxO RPC and Bark run in either mode. Dingo
+// refuses a mismatch at startup; this reports it at admission instead.
+func listenerNeedsAPIMode(name string) bool {
+	switch name {
+	case "blockfrost", "kupo", "mesh", "midnight":
+		return true
+	}
+	return false
+}
+
 // ValidateAPIs rejects listener/Service disagreement before resources are changed.
 func ValidateAPIs(dn *dingov1alpha1.DingoNode) error {
 	if err := validateRelayPort(dn); err != nil {
@@ -182,7 +194,7 @@ func ValidateAPIs(dn *dingov1alpha1.DingoNode) error {
 		RelayPort(dn): "relay", PortNodeToClient: "private",
 		portMetrics: "metrics", portHealth: "health",
 	}
-	anyEnabled := false
+	needsAPIMode := ""
 	for _, l := range apiListeners(dn) {
 		for _, key := range l.portEnvs {
 			if value, ok := dn.Spec.Environment[key]; ok {
@@ -208,7 +220,9 @@ func ValidateAPIs(dn *dingov1alpha1.DingoNode) error {
 		if l.port == 0 {
 			continue
 		}
-		anyEnabled = true
+		if needsAPIMode == "" && listenerNeedsAPIMode(l.name) {
+			needsAPIMode = l.name
+		}
 		if other, ok := used[l.port]; ok {
 			return fmt.Errorf("%s API port conflicts with %s", l.name, other)
 		}
@@ -230,14 +244,17 @@ func ValidateAPIs(dn *dingov1alpha1.DingoNode) error {
 			}
 		}
 	}
-	if anyEnabled {
+	if needsAPIMode != "" {
 		if storageMode(dn) != "api" {
-			return errors.New("API listeners require spec.storageMode=api")
+			return fmt.Errorf(
+				"%s API requires spec.storageMode=api", needsAPIMode,
+			)
 		}
 		if v, ok := dn.Spec.Environment["DINGO_STORAGE_MODE"]; ok &&
 			v != "api" {
-			return errors.New(
-				"DINGO_STORAGE_MODE must be api when API listeners are enabled",
+			return fmt.Errorf(
+				"DINGO_STORAGE_MODE must be api when the %s API is enabled",
+				needsAPIMode,
 			)
 		}
 	}

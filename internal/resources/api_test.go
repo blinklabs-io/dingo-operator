@@ -617,3 +617,73 @@ func TestAPIBlockfrostHostWithAuthToken(t *testing.T) {
 		})
 	}
 }
+
+// TestAPIStorageModeByListener pins which listeners need api storage mode.
+// Dingo runs UTxO RPC and Bark in core mode; Blockfrost, Kupo, Mesh and
+// Midnight read the IndexerDB, which only api mode keeps.
+func TestAPIStorageModeByListener(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		apis    *dingov1alpha1.APISpec
+		env     map[string]string
+		wantErr string
+	}{
+		{name: "bark in core mode", apis: &dingov1alpha1.APISpec{Bark: 3003}},
+		{
+			name: "utxorpc in core mode",
+			apis: &dingov1alpha1.APISpec{UTxORPC: 9090},
+		},
+		{
+			name: "bark and utxorpc in core mode with a core override",
+			apis: &dingov1alpha1.APISpec{Bark: 3003, UTxORPC: 9090},
+			env:  map[string]string{"DINGO_STORAGE_MODE": "core"},
+		},
+		{
+			name:    "blockfrost in core mode",
+			apis:    &dingov1alpha1.APISpec{Blockfrost: 3000},
+			wantErr: "blockfrost API requires spec.storageMode=api",
+		},
+		{
+			name:    "kupo in core mode",
+			apis:    &dingov1alpha1.APISpec{Kupo: 1442},
+			wantErr: "kupo API requires spec.storageMode=api",
+		},
+		{
+			name:    "mesh in core mode",
+			apis:    &dingov1alpha1.APISpec{Mesh: 8080},
+			wantErr: "mesh API requires spec.storageMode=api",
+		},
+		{
+			name:    "midnight in core mode",
+			apis:    &dingov1alpha1.APISpec{Midnight: 50051},
+			wantErr: "midnight API requires spec.storageMode=api",
+		},
+		{
+			name: "bark port only through the environment",
+			env:  map[string]string{"DINGO_BARK_PORT": "3003"},
+		},
+		{
+			name: "blockfrost port only through the environment",
+			env: map[string]string{
+				"DINGO_PLUGINS_API_BLOCKFROST_CONFIG_PORT": "3000",
+			},
+			wantErr: "blockfrost API requires spec.storageMode=api",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dn := relayNode()
+			dn.Spec.StorageMode = dingov1alpha1.StorageModeCore
+			dn.Spec.APIs = tc.apis
+			dn.Spec.Environment = tc.env
+			err := ValidateAPIs(dn)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}

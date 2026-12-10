@@ -1002,7 +1002,9 @@ always one pod); a node scaled to zero keeps its headless name.
 Publish the relay elsewhere with `relayService.hostPort` (the container's host
 port) or `relayService.nodePort` on a NodePort or
 LoadBalancer Service.
-Core storage mode is rejected only when an API listener is enabled. Kupo uses
+Core storage mode is rejected only when Blockfrost, Kupo, Mesh or Midnight is
+enabled; UTxO RPC and Bark run in either mode, so a core-mode archive node can
+serve Bark. Kupo uses
 `DINGO_PLUGINS_API_KUPO_CONFIG_PORT`.
 
 Set `apis.utxorpcTLSSecretRef` to mount `tls.crt` and `tls.key` from an existing
