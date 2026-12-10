@@ -933,6 +933,17 @@ type DingoNodeSpec struct {
 	// on a NodePort or LoadBalancer Service.
 	// +optional
 	Environment map[string]string `json:"environment,omitempty"`
+	// Env adds container environment variables read from Secrets,
+	// ConfigMaps or the downward API, for values that should not sit in the
+	// DingoNode in plain text: object store credentials, database passwords,
+	// API tokens. Every entry must set valueFrom; plain values belong in
+	// environment. A name the operator sets or reads (as listed for
+	// environment, and every API port, host, pool key and history expiry
+	// setting) is refused, as is a name also in environment. Kubernetes reads
+	// the values when the pod starts, so a changed Secret takes effect on the
+	// next restart. The Mithril bootstrap does not receive these.
+	// +optional
+	Env []corev1.EnvVar `json:"env,omitempty"`
 	// +optional
 	Mithril MithrilSpec `json:"mithril,omitempty"`
 	// HistoryExpiry runs Dingo's local history expiry, which replaces the

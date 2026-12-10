@@ -1001,6 +1001,34 @@ PodMonitor copies them onto the node's metrics. Keys under
 `app.kubernetes.io/` and `dingo.blinklabs.io/`, and `cardano_network` and
 `cardano_service`, belong to the operator and are rejected.
 
+`spec.env` adds environment variables read from a Secret, a ConfigMap or the
+downward API, for values that should not sit in the DingoNode in plain text,
+such as object store credentials for the S3 blob store and snapshot uploads
+(Dingo reads `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` through the AWS
+default credential chain), database passwords and API tokens. Each entry must
+set `valueFrom`; plain values stay in `spec.environment`. A name in
+`spec.environment`, or one the operator sets or reads (the managed ports, every
+API port and host, storage mode, shutdown timeout, pool and signing agent keys,
+vote key, and history expiry settings), is rejected, because the operator could
+not see a value kept in a Secret. Kubernetes resolves the references when the
+pod starts, so a changed Secret takes effect on the next restart. The Mithril
+bootstrap does not receive these variables.
+
+```yaml
+spec:
+  env:
+    - name: AWS_ACCESS_KEY_ID
+      valueFrom:
+        secretKeyRef:
+          name: archive-object-store
+          key: access-key
+    - name: AWS_SECRET_ACCESS_KEY
+      valueFrom:
+        secretKeyRef:
+          name: archive-object-store
+          key: secret-key
+```
+
 The managed NetworkPolicy admits only enabled API ports. `apis.ingressFrom` uses
 standard NetworkPolicy peers; each peer's namespace and pod selectors are ANDed.
 With no explicit peers, API clients must carry `dingo.blinklabs.io/api=allowed` on

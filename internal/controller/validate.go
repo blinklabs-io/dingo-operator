@@ -141,6 +141,9 @@ func validateSpec(dn *dingov1alpha1.DingoNode) error {
 	if err := validateHistoryExpiryEnv(dn); err != nil {
 		return err
 	}
+	if err := resources.ValidateSpecEnv(dn); err != nil {
+		return err
+	}
 
 	if resources.UsesObservabilityExport(dn) &&
 		!resources.SupportsObservabilityExport(dn) {

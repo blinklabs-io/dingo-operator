@@ -1036,3 +1036,18 @@ func TestValidateSpecHistoryExpiryEnvOnOldImage(t *testing.T) {
 	}}
 	require.NoError(t, validateSpec(dn))
 }
+
+func TestValidateSpecChecksSpecEnv(t *testing.T) {
+	t.Parallel()
+	dn := &dingov1alpha1.DingoNode{
+		ObjectMeta: metav1.ObjectMeta{Name: "relay"},
+		Spec: dingov1alpha1.DingoNodeSpec{
+			Role:     dingov1alpha1.RoleRelay,
+			Network:  "preview",
+			Topology: validTopology,
+		},
+	}
+	require.NoError(t, validateSpec(dn))
+	dn.Spec.Env = []corev1.EnvVar{{Name: "AWS_REGION", Value: "x"}}
+	require.ErrorContains(t, validateSpec(dn), "must use valueFrom")
+}
