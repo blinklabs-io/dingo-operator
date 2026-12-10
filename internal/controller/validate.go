@@ -26,6 +26,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	dingov1alpha1 "github.com/blinklabs-io/dingo-operator/api/v1alpha1"
 	"github.com/blinklabs-io/dingo-operator/internal/resources"
@@ -125,6 +126,20 @@ func validateSpec(dn *dingov1alpha1.DingoNode) error {
 			"spec.tracing requires a Dingo image of v0.82.0 or later; set %s",
 			imageVersionField(dn),
 		)
+	}
+
+	// An older image's Mithril bootstrap keeps immutable chunk files, which
+	// the node then refuses to expire.
+	if dn.Spec.HistoryExpiry.Enabled && !resources.SupportsHistoryExpiry(dn) {
+		return fmt.Errorf(
+			"spec.historyExpiry requires a Dingo image of v0.%d.0 or later; "+
+				"set %s",
+			resources.MinHistoryExpiryMinor,
+			imageVersionField(dn),
+		)
+	}
+	if err := validateHistoryExpiryEnv(dn); err != nil {
+		return err
 	}
 
 	if resources.UsesObservabilityExport(dn) &&
@@ -668,4 +683,35 @@ func checksumData(data map[string][]byte) string {
 		writeField(data[k])
 	}
 	return checksum(b.String())
+}
+
+// validateHistoryExpiryEnv rejects history expiry settings in spec.environment
+// that disagree with spec.historyExpiry. The environment reaches only the node
+// container, not the Mithril bootstrap, so a setting made there alone leaves
+// the bootstrap keeping immutable chunk files that the node then refuses to
+// expire. Restating the field's value is harmless. Values are compared as Dingo
+// parses them (strconv.ParseBool, time.ParseDuration).
+func validateHistoryExpiryEnv(dn *dingov1alpha1.DingoNode) error {
+	h := dn.Spec.HistoryExpiry
+	mismatch := func(key string) error {
+		return fmt.Errorf(
+			"spec.environment %s is managed by the operator and must match "+
+				"spec.historyExpiry or be unset",
+			key,
+		)
+	}
+	if value, ok := dn.Spec.Environment[resources.HistoryExpiryEnabledEnv]; ok {
+		enabled, err := strconv.ParseBool(value)
+		if err != nil || enabled != h.Enabled {
+			return mismatch(resources.HistoryExpiryEnabledEnv)
+		}
+	}
+	if value, ok := dn.Spec.Environment[resources.HistoryExpiryFrequencyEnv]; ok {
+		frequency, err := time.ParseDuration(value)
+		if err != nil || h.Frequency == nil ||
+			frequency != h.Frequency.Duration {
+			return mismatch(resources.HistoryExpiryFrequencyEnv)
+		}
+	}
+	return nil
 }
