@@ -120,6 +120,17 @@ func blockfrostHostRefused(dn *dingov1alpha1.DingoNode) bool {
 	return mode != "server"
 }
 
+// MCPEnabled reports whether the node serves the MCP API, from spec.apis.mcp
+// or, without spec.apis, from its port in the environment.
+func MCPEnabled(dn *dingov1alpha1.DingoNode) bool {
+	for _, l := range apiListeners(dn) {
+		if l.name == "mcp" {
+			return l.port != 0
+		}
+	}
+	return false
+}
+
 func apiListeners(dn *dingov1alpha1.DingoNode) []apiListener {
 	a := dn.Spec.APIs
 	if a == nil {
@@ -441,7 +452,9 @@ func validateManagedPortEnv(dn *dingov1alpha1.DingoNode) error {
 func apiEnv(dn *dingov1alpha1.DingoNode) []corev1.EnvVar {
 	var env []corev1.EnvVar
 	for _, l := range apiListeners(dn) {
-		if dn.Spec.APIs == nil && l.port == 0 {
+		// MCP's port already defaults to 0, so a disabled MCP needs no
+		// variables, and an image without MCP is not handed any.
+		if (dn.Spec.APIs == nil || l.name == "mcp") && l.port == 0 {
 			continue
 		}
 		for _, key := range l.portEnvs {

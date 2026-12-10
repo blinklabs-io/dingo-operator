@@ -672,7 +672,7 @@ type APISpec struct {
 	// +optional
 	Midnight int32 `json:"midnight,omitempty"`
 	// MCP is the Model Context Protocol listener port; zero disables it.
-	// Requires a Dingo image of v0.78.0 or later. The operator binds it on
+	// Requires a Dingo image of v0.92.4 or later. The operator binds it on
 	// all interfaces, where Dingo's own default is loopback.
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=65535

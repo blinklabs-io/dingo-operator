@@ -118,15 +118,18 @@ func validateSpec(dn *dingov1alpha1.DingoNode) error {
 		)
 	}
 
-	// An image that predates the tracing options would ignore them, leaving a
-	// node that reports tracing as configured while exporting nothing.
-	if a := dn.Spec.APIs; a != nil && a.MCP != 0 && !resources.SupportsMCP(dn) {
+	// The operator binds MCP on all interfaces, which earlier images refuse
+	// without an auth token and server TLS. The port may come from
+	// spec.apis.mcp or, without spec.apis, from the environment.
+	if resources.MCPEnabled(dn) && !resources.SupportsMCP(dn) {
 		return fmt.Errorf(
-			"spec.apis.mcp requires a Dingo image of v0.%d.0 or later; set %s",
-			resources.MinMCPMinor,
+			"the MCP API requires a Dingo image of v%s or later; set %s",
+			resources.MinMCPVersion,
 			imageVersionField(dn),
 		)
 	}
+	// An image that predates the tracing options would ignore them, leaving a
+	// node that reports tracing as configured while exporting nothing.
 	if dn.Spec.Tracing.Enabled && !resources.SupportsTracing(dn) {
 		return fmt.Errorf(
 			"spec.tracing requires a Dingo image of v0.82.0 or later; set %s",

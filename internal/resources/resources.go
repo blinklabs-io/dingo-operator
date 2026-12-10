@@ -382,15 +382,17 @@ func SupportsSigningAgent(dn *dingov1alpha1.DingoNode) bool {
 	return !ok || major > 0 || minor >= MinSigningAgentMinor
 }
 
-// MinMCPMinor is the first 0.x release with Dingo's MCP server and its host
-// setting.
-const MinMCPMinor = 78
+// MinMCPVersion is the first release whose MCP server accepts a non-loopback
+// bind without an auth token and server TLS. Earlier releases refuse it, and
+// the operator binds MCP on all interfaces so its Service can reach it.
+const MinMCPVersion = "0.92.4"
 
-// SupportsMCP reports whether the selected image has the MCP server. As for
-// SupportsTracing, an image whose version cannot be determined is trusted.
+// SupportsMCP reports whether the selected image can serve MCP on all
+// interfaces. As for SupportsTracing, an image whose version cannot be
+// determined is trusted.
 func SupportsMCP(dn *dingov1alpha1.DingoNode) bool {
-	major, minor, _, ok := canonicalImageVersion(dn)
-	return !ok || major > 0 || minor >= MinMCPMinor
+	major, minor, patch, ok := canonicalImageVersion(dn)
+	return !ok || major > 0 || minor > 92 || minor == 92 && patch >= 4
 }
 
 // DefaultDingoTag is the Dingo image tag used when the spec omits one. It should

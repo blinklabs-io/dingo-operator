@@ -823,3 +823,16 @@ func TestAPIMCPValidation(t *testing.T) {
 		})
 	}
 }
+
+// TestAPIMCPNotRenderedWhenDisabled pins that a node with spec.apis but no MCP
+// port gets no MCP variables: Dingo's MCP port already defaults to 0, and an
+// image without MCP must not be handed them.
+func TestAPIMCPNotRenderedWhenDisabled(t *testing.T) {
+	t.Parallel()
+	dn := relayNode()
+	dn.Spec.APIs = &dingov1alpha1.APISpec{Kupo: 1442}
+	env := envMap(dn, RenderOptions{})
+	assert.NotContains(t, env, "DINGO_PLUGINS_API_MCP_CONFIG_PORT")
+	assert.NotContains(t, env, "DINGO_MCP_PORT")
+	assert.NotContains(t, env, "DINGO_PLUGINS_API_MCP_CONFIG_HOST")
+}
