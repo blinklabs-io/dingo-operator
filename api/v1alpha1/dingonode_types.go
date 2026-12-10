@@ -935,13 +935,17 @@ type DingoNodeSpec struct {
 	Environment map[string]string `json:"environment,omitempty"`
 	// Env adds container environment variables read from Secrets,
 	// ConfigMaps or the downward API, for values that should not sit in the
-	// DingoNode in plain text: object store credentials, database passwords,
-	// API tokens. Every entry must set valueFrom; plain values belong in
-	// environment. A name the operator sets or reads (as listed for
-	// environment, and every API port, host, pool key and history expiry
-	// setting) is refused, as is a name also in environment. Kubernetes reads
-	// the values when the pod starts, so a changed Secret takes effect on the
-	// next restart. The Mithril bootstrap does not receive these.
+	// DingoNode in plain text: object store keys, database logins, API
+	// tokens. Every entry must set exactly one valueFrom source; plain values
+	// belong in environment. A name the operator sets or reads is refused,
+	// because it cannot see a referenced value: anything under CARDANO_
+	// (Dingo reads every setting there too), the managed ports, storage mode,
+	// run mode, API ports, hosts and TLS settings, pool and signing agent
+	// keys, and history expiry, among others. The error names the variable.
+	// A name also in environment is refused. A Blockfrost auth token given
+	// here counts as set. Kubernetes reads the values when the pod starts, so
+	// a changed Secret takes effect on the next restart. The Mithril
+	// bootstrap does not receive these.
 	// +optional
 	Env []corev1.EnvVar `json:"env,omitempty"`
 	// +optional

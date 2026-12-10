@@ -1006,13 +1006,16 @@ downward API, for values that should not sit in the DingoNode in plain text,
 such as object store credentials for the S3 blob store and snapshot uploads
 (Dingo reads `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` through the AWS
 default credential chain), database passwords and API tokens. Each entry must
-set `valueFrom`; plain values stay in `spec.environment`. A name in
-`spec.environment`, or one the operator sets or reads (the managed ports, every
-API port and host, storage mode, shutdown timeout, pool and signing agent keys,
-vote key, and history expiry settings), is rejected, because the operator could
-not see a value kept in a Secret. Kubernetes resolves the references when the
-pod starts, so a changed Secret takes effect on the next restart. The Mithril
-bootstrap does not receive these variables.
+set exactly one `valueFrom` source; plain values stay in `spec.environment`. A
+name also in `spec.environment` is rejected, as is any name the operator sets
+or reads, because it cannot see a value kept in a Secret: everything under
+`CARDANO_` (Dingo reads every setting under that prefix as well), the managed
+ports, storage and run mode, API ports, hosts and TLS settings, pool and signing
+agent keys, the vote key and history expiry, among others. The error names the
+variable. A Blockfrost auth token supplied here counts as set, so on Dingo
+0.86.0 through 0.92.3 Blockfrost keeps its loopback host. Kubernetes resolves
+the references when the pod starts, so a changed Secret takes effect on the
+next restart. The Mithril bootstrap does not receive these variables.
 
 ```yaml
 spec:

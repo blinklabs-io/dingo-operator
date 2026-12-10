@@ -20,6 +20,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+
+	dingov1alpha1 "github.com/blinklabs-io/dingo-operator/api/v1alpha1"
 )
 
 func secretEnv(name string) corev1.EnvVar {
@@ -129,4 +131,124 @@ func TestValidateSpecEnv(t *testing.T) {
 			)
 		})
 	}
+}
+
+// TestSpecEnvReservesEveryOperatorName covers each way a name becomes the
+// operator's: rendered only under a runtime option, read by value, read under
+// Dingo's CARDANO_ alias, or a provider setting the operator parses.
+func TestSpecEnvReservesEveryOperatorName(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		node func() *dingov1alpha1.DingoNode
+	}{
+		// Rendered only once the topology ConfigMap exists.
+		{"CARDANO_TOPOLOGY", relayNode},
+		// Rendered only when the keys mount, on a producer.
+		{"DINGO_SLOTS_PER_KES_PERIOD", bpNode},
+		{"DINGO_FORGE_SYNC_TOLERANCE_SLOTS", bpNode},
+		// Read by value to decide the rendered pod.
+		{"DINGO_RUN_MODE", relayNode},
+		{"DINGO_API_TLS_MODE", relayNode},
+		{"TLS_CERT_FILE_PATH", relayNode},
+		{"TLS_KEY_FILE_PATH", relayNode},
+		{"DINGO_PLUGINS_API_BLOCKFROST_CONFIG_TLS", relayNode},
+		{"DINGO_PLUGINS_API_BLOCKFROST_CONFIG_TLS_MODE", relayNode},
+		// Dingo's CARDANO_ alias of any setting.
+		{"CARDANO_DINGO_RUN_MODE", relayNode},
+		{"CARDANO_NETWORK_MAGIC", relayNode},
+		{"CARDANO_ANYTHING", relayNode},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dn := tc.node()
+			dn.Spec.Env = []corev1.EnvVar{secretEnv(tc.name)}
+			require.ErrorContains(
+				t, ValidateSpecEnv(dn), "is managed by the operator",
+			)
+		})
+	}
+}
+
+func TestSpecEnvValueFromShape(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		src  *corev1.EnvVarSource
+	}{
+		{"empty", &corev1.EnvVarSource{}},
+		{"two sources", &corev1.EnvVarSource{
+			SecretKeyRef: secretEnv("X").ValueFrom.SecretKeyRef,
+			FieldRef:     &corev1.ObjectFieldSelector{FieldPath: "metadata.name"},
+		}},
+		{"secret without key", &corev1.EnvVarSource{
+			SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "s"},
+			},
+		}},
+		{"config map without name", &corev1.EnvVarSource{
+			ConfigMapKeyRef: &corev1.ConfigMapKeySelector{Key: "k"},
+		}},
+		{"field without path", &corev1.EnvVarSource{
+			FieldRef: &corev1.ObjectFieldSelector{},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dn := relayNode()
+			dn.Spec.Env = []corev1.EnvVar{{Name: "X", ValueFrom: tc.src}}
+			require.ErrorContains(
+				t, ValidateSpecEnv(dn), "spec.env[0] (X) valueFrom",
+			)
+		})
+	}
+	dn := relayNode()
+	dn.Spec.Env = []corev1.EnvVar{{
+		Name: "POD_NAME",
+		ValueFrom: &corev1.EnvVarSource{
+			FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"},
+		},
+	}}
+	require.NoError(t, ValidateSpecEnv(dn))
+}
+
+// TestSpecEnvBlockfrostTokenCountsAsSet pins that a Blockfrost auth token
+// supplied by reference is seen as set: Dingo v0.86.0 through v0.92.3 refuse
+// a non-loopback Blockfrost host with a token and no server TLS, so the node
+// must keep loopback rather than fail to start.
+func TestSpecEnvBlockfrostTokenCountsAsSet(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{
+		"DINGO_PLUGINS_API_BLOCKFROST_CONFIG_AUTH_TOKEN",
+		"DINGO_PLUGINS_API_BLOCKFROST_CONFIG_AUTH_TOKEN_FILE",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dn := apiNode()
+			dn.Spec.Image.Tag = "0.90.0"
+			require.False(t, blockfrostHostRefused(dn))
+			dn.Spec.Env = []corev1.EnvVar{secretEnv(name)}
+			require.NoError(t, ValidateSpecEnv(dn))
+			assert.True(t, blockfrostHostRefused(dn))
+		})
+	}
+}
+
+// TestSpecEnvNeverShadowsAnOperatorValue pins the render-time backstop: an
+// entry naming a variable the operator renders is dropped, whatever got past
+// validation, so the container carries the operator's value exactly once.
+func TestSpecEnvNeverShadowsAnOperatorValue(t *testing.T) {
+	t.Parallel()
+	dn := bpNode()
+	dn.Spec.Env = []corev1.EnvVar{secretEnv("DINGO_SLOTS_PER_KES_PERIOD")}
+	env := BuildEnv(dn, RenderOptions{Replicas: 1, MountKeys: true})
+	var matches []corev1.EnvVar
+	for _, e := range env {
+		if e.Name == "DINGO_SLOTS_PER_KES_PERIOD" {
+			matches = append(matches, e)
+		}
+	}
+	require.Len(t, matches, 1)
+	assert.Equal(t, "129600", matches[0].Value)
+	assert.Nil(t, matches[0].ValueFrom)
 }

@@ -90,7 +90,9 @@ func blockfrostHostRefused(dn *dingov1alpha1.DingoNode) bool {
 	}
 	const prefix = "DINGO_PLUGINS_API_BLOCKFROST_CONFIG_"
 	env := dn.Spec.Environment
-	if env[prefix+"AUTH_TOKEN"] == "" && env[prefix+"AUTH_TOKEN_FILE"] == "" {
+	if env[prefix+"AUTH_TOKEN"] == "" && env[prefix+"AUTH_TOKEN_FILE"] == "" &&
+		!specEnvSet(dn, prefix+"AUTH_TOKEN") &&
+		!specEnvSet(dn, prefix+"AUTH_TOKEN_FILE") {
 		return false
 	}
 	mode := env["DINGO_API_TLS_MODE"]
