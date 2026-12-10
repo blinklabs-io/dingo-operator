@@ -17,11 +17,10 @@ package resources
 import (
 	"testing"
 
+	dingov1alpha1 "github.com/blinklabs-io/dingo-operator/api/v1alpha1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-
-	dingov1alpha1 "github.com/blinklabs-io/dingo-operator/api/v1alpha1"
 )
 
 func secretEnv(name string) corev1.EnvVar {
