@@ -527,6 +527,26 @@ and with it the rotated KES key and opcert. Annotate it first so it is kept,
 for example `helm.sh/resource-policy: keep` for Helm or
 `kustomize.toolkit.fluxcd.io/prune: disabled` for Flux.
 
+## Pacing pod template rollouts
+
+A pod template change reaches the StatefulSets of one network one DingoNode at
+a time. This covers a new operator release that renders a different template
+and a spec edit that changes it. A node's changed template is held while another
+DingoNode of the same network and namespace is mid-rollout, meaning its
+StatefulSet reports an update revision that is not yet current, or a generation
+its controller has not observed. A node that is merely unready, with no rollout
+under way, does not hold the others. While a template is held the node reports
+`PodTemplateUpdatePending=True` (reason `WaitingForPeerRollout`, naming the
+node it waits on) and is rechecked every 30 seconds; Services, policies,
+ConfigMaps and replica changes still apply. Networks proceed independently, and
+a new StatefulSet is never held. A rollout that has held another node for an
+hour is ignored, so a node that cannot become Ready does not block its network.
+The hour is counted per rollout, in operator memory: a new rollout of the same
+node is a new wait, and an operator restart starts every wait from zero.
+A change that carries new key material (a rotation) is not paced. The order
+within a network is not controlled: relays are not rolled before block
+producers.
+
 ## Installation
 
 Install the operator via its Helm chart (published to GHCR as an OCI artifact):
