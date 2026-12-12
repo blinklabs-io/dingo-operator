@@ -181,7 +181,7 @@ type DingoNodeReconciler struct {
 	// paceWaits holds, per held node, since when each rolling peer has held
 	// it, so a peer that never finishes stops blocking (paceMaxWait). In
 	// memory: a restarted operator starts the wait again.
-	paceWaits map[types.NamespacedName]map[types.NamespacedName]time.Time
+	paceWaits map[types.NamespacedName]map[types.NamespacedName]paceWait
 
 	// kesMu guards kesObserved.
 	kesMu sync.Mutex
@@ -407,6 +407,10 @@ func (r *DingoNodeReconciler) Reconcile(
 				ObservedGeneration: dn.Generation,
 			})
 			dn.Status.Phase = "Degraded"
+			meta.RemoveStatusCondition(
+				&dn.Status.Conditions, condTemplateUpdatePending,
+			)
+			r.forgetPace(client.ObjectKeyFromObject(dn))
 			if serr := r.updateStatus(ctx, dn); serr != nil {
 				return ctrl.Result{}, errors.Join(err, serr)
 			}
@@ -496,6 +500,10 @@ func (r *DingoNodeReconciler) markNotReady(
 		ObservedGeneration: dn.Generation,
 	})
 	dn.Status.Phase = "Degraded"
+	// Nothing is evaluated for a node that is not run, so no template update
+	// is pending behind another node and no wait carries over.
+	meta.RemoveStatusCondition(&dn.Status.Conditions, condTemplateUpdatePending)
+	r.forgetPace(client.ObjectKeyFromObject(dn))
 	return r.updateStatus(ctx, dn)
 }
 
@@ -979,7 +987,10 @@ func (r *DingoNodeReconciler) reconcileResources(
 	// a refused key bundle, so Services and the rest keep following the live
 	// pod.
 	paced := ""
-	if !keepTemplate {
+	if keepTemplate {
+		// Pacing is not evaluated, so no wait carries over it.
+		r.forgetPace(client.ObjectKeyFromObject(dn))
+	} else {
 		blocker, err := r.paceBlocker(ctx, dn, opts)
 		if err != nil {
 			return err

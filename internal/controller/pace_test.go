@@ -33,6 +33,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 const (
@@ -59,7 +60,7 @@ func paceRelay(name, network string) *dingov1alpha1.DingoNode {
 func paceFixture(
 	t *testing.T,
 	nodes ...*dingov1alpha1.DingoNode,
-) (*DingoNodeReconciler, client.Client) {
+) (*DingoNodeReconciler, client.WithWatch) {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	require.NoError(t, clientgoscheme.AddToScheme(scheme))
@@ -266,4 +267,160 @@ func TestPaceReportsHeldTemplateAndRequeuesSoon(t *testing.T) {
 	require.NoError(t, c.Get(ctx, req.NamespacedName, got))
 	assert.Nil(t, meta.FindStatusCondition(got.Status.Conditions,
 		"PodTemplateUpdatePending"), "the report clears once applied")
+}
+
+func TestPaceWaitRestartsWhenPeerStartsANewRollout(t *testing.T) {
+	t.Parallel()
+	a, b := paceRelay("a", "preview"), paceRelay("b", "preview")
+	r, c := paceFixture(t, a, b)
+	ctx := context.Background()
+	now := time.Now()
+	r.Now = func() time.Time { return now }
+	rollSTS(t, c, "a")
+	require.NoError(t, r.reconcileResources(ctx, b))
+	require.True(t, templateStale(t, c, "b"), "held while a rolls")
+
+	// a finishes and starts another rollout while b is not looking. b has
+	// waited on a's first rollout for just under the bound.
+	now = now.Add(paceMaxWait - time.Minute)
+	sts := getSTS(t, c, "a")
+	sts.Status.CurrentRevision, sts.Status.UpdateRevision = "r2", "r3"
+	require.NoError(t, c.Status().Update(ctx, sts))
+	now = now.Add(2 * time.Minute)
+	require.NoError(t, r.reconcileResources(ctx, b))
+	assert.True(t, templateStale(t, c, "b"),
+		"a new rollout of a is a new wait, not the old one's remainder")
+
+	// That rollout never finishes either.
+	now = now.Add(paceMaxWait + time.Minute)
+	require.NoError(t, r.reconcileResources(ctx, b))
+	assert.False(t, templateStale(t, c, "b"),
+		"a rollout that never completes must still release b")
+}
+
+// The decision to wait reads the node's own StatefulSet from the API server:
+// a cached copy that still shows a finished rollout would exempt the node as
+// already rolling.
+func TestPaceReadsOwnStatefulSetUncached(t *testing.T) {
+	t.Parallel()
+	a, b := paceRelay("a", "preview"), paceRelay("b", "preview")
+	_, c := paceFixture(t, a, b)
+	ctx := context.Background()
+	require.NoError(t, reconcilerFor(c).reconcileResources(ctx, a))
+	rollSTS(t, c, "a")
+	stale := interceptor.NewClient(c, interceptor.Funcs{
+		Get: func(
+			ctx context.Context,
+			cl client.WithWatch,
+			key client.ObjectKey,
+			obj client.Object,
+			opts ...client.GetOption,
+		) error {
+			if err := cl.Get(ctx, key, obj, opts...); err != nil {
+				return err
+			}
+			if sts, ok := obj.(*appsv1.StatefulSet); ok && key.Name == "b" {
+				sts.Status.CurrentRevision = "r1"
+				sts.Status.UpdateRevision = "r2"
+			}
+			return nil
+		},
+	})
+	r := &DingoNodeReconciler{Client: stale, Scheme: c.Scheme(), APIReader: c}
+
+	require.NoError(t, r.reconcileResources(ctx, b))
+	assert.True(t, templateStale(t, c, "b"),
+		"b is not rolling; a cached view saying so must not exempt it")
+}
+
+func refuseSpecOf(t *testing.T, c client.Client, name string, refuse bool) {
+	t.Helper()
+	ctx := context.Background()
+	dn := &dingov1alpha1.DingoNode{}
+	require.NoError(t, c.Get(ctx,
+		types.NamespacedName{Name: name, Namespace: paceNS}, dn))
+	dn.Spec.Image.CapabilityVersion = ""
+	if refuse {
+		// A capability version without a digest fails validateSpec.
+		dn.Spec.Image.CapabilityVersion = "1"
+	}
+	require.NoError(t, c.Update(ctx, dn))
+}
+
+func TestPaceClearsPendingConditionWhenSpecRefused(t *testing.T) {
+	t.Parallel()
+	a, b := paceRelay("a", "preview"), paceRelay("b", "preview")
+	r, c := paceFixture(t, a, b)
+	ctx := context.Background()
+	rollSTS(t, c, "a")
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(b)}
+	_, err := r.Reconcile(ctx, req)
+	require.NoError(t, err)
+	got := &dingov1alpha1.DingoNode{}
+	require.NoError(t, c.Get(ctx, req.NamespacedName, got))
+	require.NotNil(t, meta.FindStatusCondition(got.Status.Conditions,
+		"PodTemplateUpdatePending"))
+
+	refuseSpecOf(t, c, "b", true)
+	_, err = r.Reconcile(ctx, req)
+	require.NoError(t, err)
+	require.NoError(t, c.Get(ctx, req.NamespacedName, got))
+	require.NotNil(t, meta.FindStatusCondition(got.Status.Conditions,
+		condDegraded), "the spec was refused")
+	assert.Nil(t, meta.FindStatusCondition(got.Status.Conditions,
+		"PodTemplateUpdatePending"),
+		"a refused spec evaluates no pacing, so nothing is pending behind a")
+}
+
+func TestPaceWaitRestartsAfterPacingWasSkipped(t *testing.T) {
+	t.Parallel()
+	a, b := paceRelay("a", "preview"), paceRelay("b", "preview")
+	r, c := paceFixture(t, a, b)
+	ctx := context.Background()
+	now := time.Now()
+	r.Now = func() time.Time { return now }
+	rollSTS(t, c, "a")
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(b)}
+	_, err := r.Reconcile(ctx, req)
+	require.NoError(t, err)
+	require.True(t, templateStale(t, c, "b"))
+
+	// b's spec is refused, so pacing is not evaluated, for most of the bound.
+	now = now.Add(paceMaxWait - time.Minute)
+	refuseSpecOf(t, c, "b", true)
+	_, err = r.Reconcile(ctx, req)
+	require.NoError(t, err)
+	refuseSpecOf(t, c, "b", false)
+	_, err = r.Reconcile(ctx, req)
+	require.NoError(t, err)
+	require.True(t, templateStale(t, c, "b"))
+
+	now = now.Add(2 * time.Minute)
+	_, err = r.Reconcile(ctx, req)
+	require.NoError(t, err)
+	assert.True(t, templateStale(t, c, "b"),
+		"time spent not being evaluated must not count against a")
+}
+
+func TestPaceClearsPendingConditionWhenPeerSnapshotUnreadable(t *testing.T) {
+	t.Parallel()
+	a, b := paceRelay("a", "preview"), paceRelay("b", "preview")
+	r, c := paceFixture(t, a, b)
+	ctx := context.Background()
+	rollSTS(t, c, "a")
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(b)}
+	_, err := r.Reconcile(ctx, req)
+	require.NoError(t, err)
+
+	got := &dingov1alpha1.DingoNode{}
+	require.NoError(t, c.Get(ctx, req.NamespacedName, got))
+	got.Spec.Topology.PeerSnapshotRef = "missing-snapshot"
+	require.NoError(t, c.Update(ctx, got))
+	_, err = r.Reconcile(ctx, req)
+	require.Error(t, err)
+	require.NoError(t, c.Get(ctx, req.NamespacedName, got))
+	require.Equal(t, reasonPeerSnapshotUnavailable,
+		meta.FindStatusCondition(got.Status.Conditions, condDegraded).Reason)
+	assert.Nil(t, meta.FindStatusCondition(got.Status.Conditions,
+		"PodTemplateUpdatePending"))
 }

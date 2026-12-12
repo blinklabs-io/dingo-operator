@@ -66,7 +66,9 @@ func (r *DingoNodeReconciler) paceBlocker(
 ) (string, error) {
 	self := client.ObjectKeyFromObject(dn)
 	sts := &appsv1.StatefulSet{}
-	if err := r.Get(ctx, self, sts); err != nil {
+	// Uncached, like the peers: a cached copy that still shows a finished
+	// rollout would exempt the node as already rolling.
+	if err := r.uncachedReader().Get(ctx, self, sts); err != nil {
 		r.forgetPace(self)
 		return "", client.IgnoreNotFound(err)
 	}
@@ -86,7 +88,7 @@ func (r *DingoNodeReconciler) paceBlocker(
 	sort.Slice(nodes.Items, func(i, j int) bool {
 		return nodes.Items[i].Name < nodes.Items[j].Name
 	})
-	var rolling []types.NamespacedName
+	var rolling []paceRollout
 	for i := range nodes.Items {
 		peer := &nodes.Items[i]
 		if peer.Name == dn.Name || peer.Spec.Network != dn.Spec.Network ||
@@ -107,34 +109,56 @@ func (r *DingoNodeReconciler) paceBlocker(
 			!statefulSetRollingOut(psts) {
 			continue
 		}
-		rolling = append(rolling, client.ObjectKeyFromObject(peer))
+		rolling = append(rolling, paceRollout{
+			peer: client.ObjectKeyFromObject(peer),
+			// A peer's next rollout is a different wait: its update
+			// revision or generation differs.
+			id: fmt.Sprintf(
+				"%s/%d",
+				psts.Status.UpdateRevision,
+				psts.Generation,
+			),
+		})
 	}
 
 	now := r.now()
 	r.paceMu.Lock()
 	defer r.paceMu.Unlock()
-	waits := make(map[types.NamespacedName]time.Time, len(rolling))
-	for _, p := range rolling {
-		since, ok := r.paceWaits[self][p]
-		if !ok {
-			since = now
+	waits := make(map[types.NamespacedName]paceWait, len(rolling))
+	for _, ro := range rolling {
+		w, ok := r.paceWaits[self][ro.peer]
+		if !ok || w.id != ro.id {
+			w = paceWait{id: ro.id, since: now}
 		}
-		waits[p] = since
+		waits[ro.peer] = w
 	}
 	if len(waits) == 0 {
 		delete(r.paceWaits, self)
 		return "", nil
 	}
 	if r.paceWaits == nil {
-		r.paceWaits = map[types.NamespacedName]map[types.NamespacedName]time.Time{}
+		r.paceWaits = map[types.NamespacedName]map[types.NamespacedName]paceWait{}
 	}
 	r.paceWaits[self] = waits
-	for _, p := range rolling {
-		if now.Sub(waits[p]) <= paceMaxWait {
-			return p.Name, nil
+	for _, ro := range rolling {
+		if now.Sub(waits[ro.peer].since) <= paceMaxWait {
+			return ro.peer.Name, nil
 		}
 	}
 	return "", nil
+}
+
+// paceRollout is a peer's rollout under way: the peer and an identity of the
+// rollout, so one that ends and is followed by another is not the same wait.
+type paceRollout struct {
+	peer types.NamespacedName
+	id   string
+}
+
+// paceWait is when a node began waiting on one rollout.
+type paceWait struct {
+	id    string
+	since time.Time
 }
 
 func (r *DingoNodeReconciler) forgetPace(key types.NamespacedName) {
