@@ -176,6 +176,13 @@ type DingoNodeReconciler struct {
 	// entry is staged anew.
 	stagedAttestations map[stagedKeyID]stagedAttestation
 
+	// paceMu guards paceWaits.
+	paceMu sync.Mutex
+	// paceWaits holds, per held node, since when each rolling peer has held
+	// it, so a peer that never finishes stops blocking (paceMaxWait). In
+	// memory: a restarted operator starts the wait again.
+	paceWaits map[types.NamespacedName]map[types.NamespacedName]time.Time
+
 	// kesMu guards kesObserved.
 	kesMu sync.Mutex
 	// kesObserved holds, per pool-list node, the pools whose KES state the
@@ -278,6 +285,7 @@ func (r *DingoNodeReconciler) Reconcile(
 			r.forgetOnChainAttempt(req.NamespacedName)
 			r.forgetNodeIssueFailures(req.NamespacedName)
 			r.forgetChainDivergence(req.NamespacedName)
+			r.forgetPace(req.NamespacedName)
 			r.setKESObserved(req.NamespacedName, nil)
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
@@ -287,6 +295,7 @@ func (r *DingoNodeReconciler) Reconcile(
 		r.forgetOnChainAttempt(req.NamespacedName)
 		r.forgetNodeIssueFailures(req.NamespacedName)
 		r.forgetChainDivergence(req.NamespacedName)
+		r.forgetPace(req.NamespacedName)
 		r.setKESObserved(req.NamespacedName, nil)
 		return ctrl.Result{}, nil
 	}
@@ -413,6 +422,12 @@ func (r *DingoNodeReconciler) Reconcile(
 
 	if storageErr != nil {
 		return ctrl.Result{}, storageErr
+	}
+	if meta.IsStatusConditionTrue(
+		dn.Status.Conditions,
+		condTemplateUpdatePending,
+	) {
+		return ctrl.Result{RequeueAfter: paceRequeue}, nil
 	}
 	return ctrl.Result{RequeueAfter: requeueInterval}, nil
 }
@@ -960,6 +975,20 @@ func (r *DingoNodeReconciler) reconcileResources(
 		}
 	}
 
+	// Pod template changes roll one DingoNode per network at a time. Held like
+	// a refused key bundle, so Services and the rest keep following the live
+	// pod.
+	paced := ""
+	if !keepTemplate {
+		blocker, err := r.paceBlocker(ctx, dn, opts)
+		if err != nil {
+			return err
+		}
+		if blocker != "" {
+			keepTemplate, paced = true, blocker
+		}
+	}
+
 	// Services and the policy follow the port the live pod listens on: while
 	// the template is held, a spec port change would otherwise cut off traffic
 	// the pod cannot yet serve.
@@ -1025,7 +1054,14 @@ func (r *DingoNodeReconciler) reconcileResources(
 			return fmt.Errorf("continue statefulset rollout: %w", err)
 		}
 	}
-	if held {
+	if held && paced != "" {
+		setPaceCondition(dn, paced)
+	} else {
+		meta.RemoveStatusCondition(
+			&dn.Status.Conditions, condTemplateUpdatePending,
+		)
+	}
+	if held && paced == "" {
 		for _, t := range []string{condKeysValid, condDegraded} {
 			if c := meta.FindStatusCondition(dn.Status.Conditions, t); c != nil {
 				c.Message += "; " + holdMessage
