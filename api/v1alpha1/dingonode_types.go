@@ -33,7 +33,7 @@ const (
 )
 
 // StorageMode selects how much data Dingo persists. "core" is sufficient for
-// relays, block producers, UTxO RPC and Bark; "api" is needed to serve
+// relays, block producers, UTxO RPC, MCP and Bark; "api" is needed to serve
 // Blockfrost, Kupo, Mesh or Midnight.
 // +kubebuilder:validation:Enum=core;api
 type StorageMode string
@@ -652,8 +652,8 @@ type RelayServiceSpec struct {
 }
 
 // APISpec configures API listeners and their cluster access. Blockfrost, Kupo,
-// Mesh and Midnight require storageMode=api; UTxO RPC and Bark also run in
-// core mode. Ports also configure the container and Services.
+// Mesh and Midnight require storageMode=api; UTxO RPC, MCP and Bark also run
+// in core mode. Ports also configure the container and Services.
 type APISpec struct {
 	// UTxORPC is the listener port; zero disables it.
 	// +kubebuilder:validation:Minimum=0
@@ -687,7 +687,9 @@ type APISpec struct {
 	Midnight int32 `json:"midnight,omitempty"`
 	// MCP is the Model Context Protocol listener port; zero disables it.
 	// Requires a Dingo image of v0.92.4 or later. The operator binds it on
-	// all interfaces, where Dingo's own default is loopback.
+	// all interfaces, where Dingo's own default is loopback. It runs in
+	// either storage mode and admits the same peers as the other API ports,
+	// set by ingressFrom.
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=65535
 	// +optional

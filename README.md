@@ -953,6 +953,7 @@ Midnight also enables its indexer; custom networks need their Midnight parameter
 in the environment, while supported named networks use Dingo's defaults.
 `apis.mcp` serves Dingo's Model Context Protocol server (Dingo 0.92.4 or later; earlier releases refuse a non-loopback MCP bind).
 The operator binds it on all interfaces, where Dingo's own default is loopback.
+It runs in either storage mode and admits the same peers as the other API ports, set by `apis.ingressFrom`.
 
 ```yaml
 spec:
@@ -1083,7 +1084,7 @@ Publish the relay elsewhere with `relayService.hostPort` (the container's host
 port) or `relayService.nodePort` on a NodePort or
 LoadBalancer Service.
 Core storage mode is rejected only when Blockfrost, Kupo, Mesh or Midnight is
-enabled; UTxO RPC and Bark run in either mode, so a core-mode archive node can
+enabled; UTxO RPC, MCP and Bark run in either mode, so a core-mode archive node can
 serve Bark. Kupo uses
 `DINGO_PLUGINS_API_KUPO_CONFIG_PORT`.
 
