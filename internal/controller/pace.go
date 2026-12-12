@@ -112,12 +112,9 @@ func (r *DingoNodeReconciler) paceBlocker(
 		rolling = append(rolling, paceRollout{
 			peer: client.ObjectKeyFromObject(peer),
 			// A peer's next rollout is a different wait: its update
-			// revision or generation differs.
-			id: fmt.Sprintf(
-				"%s/%d",
-				psts.Status.UpdateRevision,
-				psts.Generation,
-			),
+			// revision differs. The generation is left out, because a
+			// replica change moves it without starting a rollout.
+			id: psts.Status.UpdateRevision,
 		})
 	}
 

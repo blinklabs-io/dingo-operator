@@ -301,6 +301,37 @@ func TestPaceWaitRestartsWhenPeerStartsANewRollout(t *testing.T) {
 // The decision to wait reads the node's own StatefulSet from the API server:
 // a cached copy that still shows a finished rollout would exempt the node as
 // already rolling.
+// A replica change of a stuck peer moves its generation but starts no new
+// rollout, so it must not restart the wait.
+func TestPaceWaitSurvivesAReplicaChangeOfTheRollingPeer(t *testing.T) {
+	t.Parallel()
+	a, b := paceRelay("a", "preview"), paceRelay("b", "preview")
+	r, c := paceFixture(t, a, b)
+	ctx := context.Background()
+	now := time.Now()
+	r.Now = func() time.Time { return now }
+	rollSTS(t, c, "a")
+	require.NoError(t, r.reconcileResources(ctx, b))
+	require.True(t, templateStale(t, c, "b"), "held while a rolls")
+
+	now = now.Add(paceMaxWait - time.Minute)
+	sts := getSTS(t, c, "a")
+	before := sts.Status.UpdateRevision
+	sts.Generation++
+	require.NoError(t, c.Update(ctx, sts))
+	sts = getSTS(t, c, "a")
+	sts.Status.ObservedGeneration = sts.Generation
+	require.NoError(t, c.Status().Update(ctx, sts))
+	require.Equal(t, before, getSTS(t, c, "a").Status.UpdateRevision)
+	require.NoError(t, r.reconcileResources(ctx, b))
+	require.True(t, templateStale(t, c, "b"), "still inside the bound")
+
+	now = now.Add(2 * time.Minute)
+	require.NoError(t, r.reconcileResources(ctx, b))
+	assert.False(t, templateStale(t, c, "b"),
+		"the same rollout has held b past the bound")
+}
+
 func TestPaceReadsOwnStatefulSetUncached(t *testing.T) {
 	t.Parallel()
 	a, b := paceRelay("a", "preview"), paceRelay("b", "preview")
