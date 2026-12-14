@@ -3122,7 +3122,7 @@
         "type": "prometheus",
         "uid": "$datasource"
       },
-      "description": "On-disk size of each Dingo's database now, largest first, split into its two stores (`dingo_database_size_bytes`): the **blob store** holds the blocks, the **metadata** database the ledger state and indexes. This is what each node takes from its data volume, so read it with Disk Runway above when a volume is filling. Mainnet is far larger than the test networks. **Healthy: sizes that match the network the node follows**; two Dingos on the same network should be close, and one that is much larger than its sibling is carrying data it could shed.",
+      "description": "On-disk size of each Dingo's database now, largest first, split by store (`dingo_database_size_bytes`): **blocks** are the blob store plus the immutable chunks, **ledger** is the live UTxO set plus any SQL metadata store, and **checkpoints** are copies of the UTxO set (each about the set's size; Dingo keeps the newest two by default). This is what each node takes from its data volume, so read it with Disk Runway above when a volume is filling. Mainnet is far larger than the test networks. **Healthy: sizes that match the network the node follows**; two Dingos on the same network should be close, and one that is much larger than its sibling is carrying data it could shed.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -3166,7 +3166,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "Blob store (blocks)"
+              "options": "Blocks (blob + immutable)"
             },
             "properties": [
               {
@@ -3181,13 +3181,28 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "Metadata (ledger state)"
+              "options": "Ledger (UTxO set + metadata)"
             },
             "properties": [
               {
                 "id": "color",
                 "value": {
                   "fixedColor": "#B877D9",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "UTxO set checkpoints"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#DEB6F2",
                   "mode": "fixed"
                 }
               }
@@ -3232,7 +3247,7 @@
             "type": "prometheus",
             "uid": "$datasource"
           },
-          "expr": "sum by (namespace, pod) (dingo_database_size_bytes{cardano_network=~\"$network\",store=\"blob\"})",
+          "expr": "sum by (namespace, pod) (dingo_database_size_bytes{cardano_network=~\"$network\",store=~\"blob|immutable\"})",
           "format": "table",
           "instant": true,
           "legendFormat": "",
@@ -3244,12 +3259,24 @@
             "type": "prometheus",
             "uid": "$datasource"
           },
-          "expr": "sum by (namespace, pod) (dingo_database_size_bytes{cardano_network=~\"$network\",store=\"metadata\"})",
+          "expr": "sum by (namespace, pod) ({__name__=~\"(indexer_)?dingo_database_size_bytes\",cardano_network=~\"$network\",store!~\"blob|immutable|utxoset_checkpoint\"})",
           "format": "table",
           "instant": true,
           "legendFormat": "",
           "range": false,
           "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "$datasource"
+          },
+          "expr": "sum by (namespace, pod) (dingo_database_size_bytes{cardano_network=~\"$network\",store=\"utxoset_checkpoint\"})",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "",
+          "range": false,
+          "refId": "C"
         }
       ],
       "title": "Database Size by Dingo",
@@ -3265,10 +3292,11 @@
               "Time": true
             },
             "renameByName": {
-              "Value #A": "Blob store (blocks)",
-              "Value #B": "Metadata (ledger state)",
+              "Value #A": "Blocks (blob + immutable)",
+              "Value #B": "Ledger (UTxO set + metadata)",
               "pod": "Dingo",
-              "namespace": "Namespace"
+              "namespace": "Namespace",
+              "Value #C": "UTxO set checkpoints"
             }
           }
         },
@@ -3278,7 +3306,7 @@
             "sort": [
               {
                 "desc": true,
-                "field": "Blob store (blocks)"
+                "field": "Blocks (blob + immutable)"
               }
             ]
           }
