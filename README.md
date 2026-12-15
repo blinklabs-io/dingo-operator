@@ -284,7 +284,8 @@ operators.
   settings, so traces use them too when tracing has no endpoint of its own.
   `spec.logging` sets the node's log level and format; `json` suits Loki or
   ELK.
-- **On-chain counter floor** — with `blockProducer.nodeToClient.enabled`, the
+- **On-chain counter floor** — with `blockProducer.nodeToClient.enabled` or
+  `nodeToClient.enabled`, the
   operator reads the pool's authoritative opcert counter from the node over
   node-to-client local-state-query, publishes it as
   `status.opcert.onChainCounter`, and refuses a delivered certificate numbered
@@ -507,8 +508,9 @@ guard a mainnet pool or funds. It is refused with any signer type other than
 
 Validation refuses Auto unless the spec has both of these:
 
-- `spec.blockProducer.nodeToClient.enabled: true`, so the operator can read the
-  on-chain opcert counter.
+- `spec.blockProducer.nodeToClient.enabled: true` or
+  `spec.nodeToClient.enabled: true`, so the operator can read the on-chain
+  opcert counter.
 - A cold signer that can issue: `bursa` with an https `endpoint`,
   `mtlsSecretRef` and a `coldKeyHash` equal to the pool ID, or `secret` with a
   `secretRef` on a non-mainnet network or with `allowMainnet: true`.

@@ -52,8 +52,9 @@ name so the topology is never emptied. Unknown refs stay on the headless name.
   other can write or that another user owns, and the `/ipc` emptyDir root is
   world-writable.
   - Two things gate it, both off by default and both documented under "OpCert
-    rotation state machine": `spec.blockProducer.nodeToClient.enabled` (Dingo
-    binds NtC to `127.0.0.1` unless told otherwise) and the NetworkPolicy label
+    rotation state machine": `spec.blockProducer.nodeToClient.enabled` or
+    `spec.nodeToClient.enabled` (Dingo binds NtC to `127.0.0.1` unless told
+    otherwise) and the NetworkPolicy label
     `dingo.blinklabs.io/node-to-client=allowed` on the client pod (and its
     namespace, when it differs).
 - Dingo's graceful shutdown is budgeted 30s by default, and so is
@@ -502,10 +503,13 @@ contract is:
     `nodeToClient.enabled: false` reports `Disabled` rather than removing the
     condition: an absent condition is indistinguishable from a feature that was
     never wired up.
-  - Reaching the port. `spec.blockProducer.nodeToClient.enabled` sets
+  - Reaching the port. `spec.blockProducer.nodeToClient.enabled` (a block
+    producer) or `spec.nodeToClient.enabled` (any role) sets
     `CARDANO_PRIVATE_BIND_ADDR=0.0.0.0` (Dingo defaults to loopback, so without
-    it no NetworkPolicy change can help), and *while it is true* the block
-    producer's NetworkPolicy admits port 3002 from pods labelled
+    it no NetworkPolicy change can help). Either field enables it and neither
+    turns the other off; both derive from one predicate,
+    `resources.NodeToClientEnabled`. *While it is enabled* the node's
+    NetworkPolicy admits port 3002 from pods labelled
     `dingo.blinklabs.io/node-to-client=allowed` — plus a matching label on the
     *namespace* when the client is in another one. That label is the only way
     in: declared `relayRefs` peers get the node-to-node port

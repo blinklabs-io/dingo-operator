@@ -180,7 +180,7 @@ func TestBuildEnv(t *testing.T) {
 		env = envMap(dn, RenderOptions{})
 		assert.Equal(t, "0.0.0.0", env["CARDANO_PRIVATE_BIND_ADDR"])
 
-		// Relays get no NetworkPolicy, so they never expose it this way.
+		// A relay binds it only through spec.nodeToClient, not by default.
 		relay := relayNode()
 		assert.NotContains(
 			t,

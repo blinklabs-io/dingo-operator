@@ -557,7 +557,8 @@ func validateAutoRotation(
 	if !bp.NodeToClient.Enabled && !spec.NodeToClient.Enabled {
 		return errors.New(
 			"rotation mode Auto requires " +
-				"spec.blockProducer.nodeToClient.enabled to read the " +
+				"spec.blockProducer.nodeToClient.enabled or " +
+				"spec.nodeToClient.enabled to read the " +
 				"on-chain opcert counter",
 		)
 	}
