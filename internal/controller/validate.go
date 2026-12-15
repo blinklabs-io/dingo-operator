@@ -247,7 +247,7 @@ func validateSpec(dn *dingov1alpha1.DingoNode) error {
 			)
 		}
 		if bp.Rotation.Mode == dingov1alpha1.RotationModeAuto {
-			if err := validateAutoRotation(&dn.Spec, bp); err != nil {
+			if err := validateAutoRotation(dn, bp); err != nil {
 				return err
 			}
 		}
@@ -537,9 +537,10 @@ const mainnetMagic = 764824073
 // coldSigner.allowMainnet opts in, and holds one cold key, so it is refused for
 // more than one pool.
 func validateAutoRotation(
-	spec *dingov1alpha1.DingoNodeSpec,
+	dn *dingov1alpha1.DingoNode,
 	bp *dingov1alpha1.BlockProducerSpec,
 ) error {
+	spec := &dn.Spec
 	var single string
 	if len(bp.Pools) > 0 {
 		for i, p := range bp.Pools {
@@ -554,7 +555,7 @@ func validateAutoRotation(
 		}
 		single = id.String()
 	}
-	if !bp.NodeToClient.Enabled && !spec.NodeToClient.Enabled {
+	if !resources.NodeToClientEnabled(dn) {
 		return errors.New(
 			"rotation mode Auto requires " +
 				"spec.blockProducer.nodeToClient.enabled or " +

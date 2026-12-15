@@ -284,9 +284,9 @@ operators.
   settings, so traces use them too when tracing has no endpoint of its own.
   `spec.logging` sets the node's log level and format; `json` suits Loki or
   ELK.
-- **On-chain counter floor** — with `blockProducer.nodeToClient.enabled` or
-  `nodeToClient.enabled`, the
-  operator reads the pool's authoritative opcert counter from the node over
+- **On-chain counter floor** — on a block producer with
+  `blockProducer.nodeToClient.enabled` or `nodeToClient.enabled`, the operator
+  reads the pool's authoritative opcert counter from the node over
   node-to-client local-state-query, publishes it as
   `status.opcert.onChainCounter`, and refuses a delivered certificate numbered
   below it (the chain would reject blocks forged with it). It fails open: an
