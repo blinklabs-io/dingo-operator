@@ -554,7 +554,7 @@ func validateAutoRotation(
 		}
 		single = id.String()
 	}
-	if !bp.NodeToClient.Enabled {
+	if !bp.NodeToClient.Enabled && !spec.NodeToClient.Enabled {
 		return errors.New(
 			"rotation mode Auto requires " +
 				"spec.blockProducer.nodeToClient.enabled to read the " +

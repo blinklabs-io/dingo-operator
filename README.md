@@ -333,8 +333,10 @@ operators.
   not the node's own. That label is the only way in — peers named in
   `topology.relayRefs` get the node-to-node port (`relayService.port`, default
   3001) and nothing else. Dingo also binds node-to-client to loopback until
-  `blockProducer.nodeToClient.enabled` is set, so both the listener and the
-  policy have to be opened deliberately.
+  `blockProducer.nodeToClient.enabled` (a block producer) or
+  `nodeToClient.enabled` (any role, including a relay) is set, so both the
+  listener and the policy have to be opened deliberately. A relay that opts in
+  is reachable in-cluster on port 3002 through its `<name>-private` Service.
   Metrics also require an explicit grant: label the operator and Prometheus
   client pods `dingo.blinklabs.io/metrics=allowed`, and their namespaces too
   when they differ from the node's. Apply these labels before upgrading;

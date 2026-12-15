@@ -210,6 +210,19 @@ func IsBlockProducer(dn *dingov1alpha1.DingoNode) bool {
 	return dn.Spec.Role == dingov1alpha1.RoleBlockProducer
 }
 
+// NodeToClientEnabled reports whether the node serves node-to-client beyond
+// loopback: spec.nodeToClient on any role, or a block producer's own
+// spec.blockProducer.nodeToClient. Either enables it; neither turns the other
+// off. The listener binding and the NetworkPolicy rule both derive from this,
+// so they cannot disagree.
+func NodeToClientEnabled(dn *dingov1alpha1.DingoNode) bool {
+	if dn.Spec.NodeToClient.Enabled {
+		return true
+	}
+	bp := dn.Spec.BlockProducer
+	return IsBlockProducer(dn) && bp != nil && bp.NodeToClient.Enabled
+}
+
 // Component returns the component label for the node's role.
 func Component(dn *dingov1alpha1.DingoNode) string {
 	if IsBlockProducer(dn) {
@@ -680,7 +693,7 @@ func BuildEnv(dn *dingov1alpha1.DingoNode, opts RenderOptions) []corev1.EnvVar {
 	// what the operator's on-chain opcert counter query needs. Set on the node
 	// regardless of whether this pod is the keyed one, so a keyless standby is
 	// queryable too.
-	if IsBlockProducer(dn) && bp != nil && bp.NodeToClient.Enabled {
+	if NodeToClientEnabled(dn) {
 		env = append(env, corev1.EnvVar{
 			Name:  "CARDANO_PRIVATE_BIND_ADDR",
 			Value: "0.0.0.0",

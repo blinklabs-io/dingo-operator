@@ -115,7 +115,7 @@ func BuildNetworkPolicy(
 	// to labelled peers while the operator, which keys off the spec field, never
 	// queries it — policy and listener disagreeing in the direction that grants
 	// access.
-	if bp := dn.Spec.BlockProducer; bp != nil && bp.NodeToClient.Enabled {
+	if NodeToClientEnabled(dn) {
 		ingress = append(ingress, nodeToClientIngress(tcp))
 	}
 	for _, listener := range apiListeners(dn) {
