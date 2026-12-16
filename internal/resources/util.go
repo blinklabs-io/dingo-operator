@@ -138,6 +138,39 @@ func keysScript(dn *dingov1alpha1.DingoNode) string {
 	return prepareBlockProducerKeysScript
 }
 
+// dataVolumeOwner returns the uid and gid Dingo runs as, and whether both are
+// known. A custom pod security context without runAsUser leaves the uid to the
+// image, so ownership cannot be fixed.
+func dataVolumeOwner(dn *dingov1alpha1.DingoNode) (int64, int64, bool) {
+	context := podSecurityContext(dn)
+	if context.RunAsUser == nil {
+		return 0, 0, false
+	}
+	gid := context.RunAsGroup
+	if gid == nil {
+		gid = context.FSGroup
+	}
+	if gid == nil {
+		return 0, 0, false
+	}
+	return *context.RunAsUser, *gid, true
+}
+
+// dataVolumeScript sets the sticky bit on the volume root and, when the runtime
+// user is known, hands entries owned by anyone else to it. The sticky bit makes
+// the runtime user unable to rename a temporary file over an entry another UID
+// owns, even where the group may write it. Matching on ownership leaves an
+// already adopted volume untouched, so a restart does not rewrite the chain.
+func dataVolumeScript(uid, gid int64, owned bool) string {
+	script := "[ -k " + dataMountPath + " ] || chmod +t " + dataMountPath
+	if !owned {
+		return script
+	}
+	u := strconv.FormatInt(uid, 10)
+	return script + "\nfind " + dataMountPath + " -xdev ! -user " + u +
+		" -exec chown -h " + u + ":" + strconv.FormatInt(gid, 10) + " {} +"
+}
+
 // initContainers sets the sticky bit on the data volume root, creates the
 // socket directory under /ipc, prepares private key files when mounted and
 // builds the Mithril bootstrap init container when enabled. The Secret source
@@ -151,6 +184,7 @@ func initContainers(
 	// group-writable ancestor without the sticky bit, since any other member
 	// of the group could rename entries under it. The kubelet's fsGroup
 	// permission change keeps a sticky bit that is already set.
+	uid, gid, owned := dataVolumeOwner(dn)
 	containers := []corev1.Container{{
 		Name:            dataStickyInitName,
 		Image:           ImageRef(dn),
@@ -158,12 +192,12 @@ func initContainers(
 		Command: []string{
 			"/bin/sh",
 			"-c",
-			"[ -k " + dataMountPath + " ] || chmod +t " + dataMountPath,
+			dataVolumeScript(uid, gid, owned),
 		},
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: opts.dataVolume(), MountPath: dataMountPath},
 		},
-		SecurityContext: dataStickySecurityContext(),
+		SecurityContext: dataStickySecurityContext(owned),
 		Resources:       dn.Spec.Resources,
 	}, {
 		// Runs as the pod's user, the same one Dingo runs as, so Dingo owns

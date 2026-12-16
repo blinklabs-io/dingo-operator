@@ -856,12 +856,12 @@ root (`/data`) group-writable and setgid. Dingo refuses a group- or
 other-writable ancestor without the sticky bit, because another member of the
 group could rename entries under it. The first init container,
 `data-volume-sticky-bit`, therefore runs `chmod +t /data` when the bit is not
-already set. The kubelet's fsGroup permission change keeps the bit. It runs in
+already set. The kubelet's fsGroup permission change keeps the bit. It also changes the owner of entries on an adopted volume that the runtime user does not own to that user, so a migration can rename a temporary file over them; entries already owned by it are not touched. When `spec.podSecurityContext` sets no `runAsUser`, the owner is unknown and this step is skipped. It runs in
 the node's Dingo image, so a custom image must provide `/bin/sh` and `chmod`, as
 the `mithril-sync` and key preparation init containers already require.
 
 The volume root is usually owned by root, so this container runs as UID 0 with
-only `CAP_FOWNER`: every other capability is dropped, the root filesystem is
+`CAP_FOWNER`, `CAP_CHOWN` and `CAP_DAC_READ_SEARCH`: every other capability is dropped, the root filesystem is
 read-only and privilege escalation is disabled. The pod therefore needs a
 namespace that admits the `baseline` Pod Security Standard; `restricted` refuses
 a root container.

@@ -103,10 +103,10 @@ func TestDataVolumeStickyInitContainer(t *testing.T) {
 			require.Equal(t, tc.names, initContainerNames(pod))
 			c := pod.InitContainers[0]
 			assert.Equal(t, ImageRef(tc.dn), c.Image)
-			assert.Equal(t, []string{
-				"/bin/sh", "-c",
-				"[ -k /data ] || chmod +t /data",
-			}, c.Command)
+			require.Len(t, c.Command, 3)
+			assert.Equal(t, []string{"/bin/sh", "-c"}, c.Command[:2])
+			assert.Contains(t, c.Command[2],
+				"[ -k /data ] || chmod +t /data")
 			assert.Equal(t, []corev1.VolumeMount{{
 				Name:      tc.opts.dataVolume(),
 				MountPath: dataMountPath,
@@ -126,8 +126,9 @@ func TestDataVolumeStickyInitContainer(t *testing.T) {
 			require.NotNil(t, security.Capabilities)
 			assert.Equal(t, []corev1.Capability{"ALL"},
 				security.Capabilities.Drop)
-			assert.Equal(t, []corev1.Capability{"FOWNER"},
-				security.Capabilities.Add)
+			assert.Equal(t, []corev1.Capability{
+				"FOWNER", "CHOWN", "DAC_READ_SEARCH",
+			}, security.Capabilities.Add)
 		})
 	}
 }
@@ -141,4 +142,62 @@ func mithrilInitContainer(t *testing.T, pod corev1.PodSpec) corev1.Container {
 	}
 	t.Fatal("no mithril init container")
 	return corev1.Container{}
+}
+
+func TestDataVolumeAdoptedOwnership(t *testing.T) {
+	t.Parallel()
+	custom := relayNode()
+	custom.Spec.PodSecurityContext = &corev1.PodSecurityContext{
+		RunAsUser:  new(int64(2000)),
+		RunAsGroup: new(int64(3000)),
+	}
+	groupFromFSGroup := relayNode()
+	groupFromFSGroup.Spec.PodSecurityContext = &corev1.PodSecurityContext{
+		RunAsUser: new(int64(2000)),
+		FSGroup:   new(int64(4000)),
+	}
+	for _, tc := range []struct {
+		name string
+		dn   *dingov1alpha1.DingoNode
+		uid  string
+		gid  string
+	}{
+		{name: "default", dn: relayNode(), uid: "1000", gid: "1000"},
+		{name: "custom ids", dn: custom, uid: "2000", gid: "3000"},
+		{name: "group from fsGroup", dn: groupFromFSGroup,
+			uid: "2000", gid: "4000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pod := BuildStatefulSet(
+				tc.dn, RenderOptions{Replicas: 1},
+			).Spec.Template.Spec
+			c := pod.InitContainers[0]
+			require.Equal(t, dataStickyInitName, c.Name)
+			require.Len(t, c.Command, 3)
+			script := c.Command[2]
+			assert.Contains(t, script, "[ -k /data ] || chmod +t /data")
+			// Only entries not already owned by the runtime user are
+			// touched, so a restart does not walk-and-chown the chain.
+			assert.Contains(t, script,
+				"find /data -xdev ! -user "+tc.uid+
+					" -exec chown -h "+tc.uid+":"+tc.gid+" {} +")
+			require.NotNil(t, c.SecurityContext.Capabilities)
+			assert.Contains(t, c.SecurityContext.Capabilities.Add,
+				corev1.Capability("CHOWN"))
+		})
+	}
+
+	t.Run("unknown runtime user skips chown", func(t *testing.T) {
+		t.Parallel()
+		dn := relayNode()
+		dn.Spec.PodSecurityContext = &corev1.PodSecurityContext{
+			FSGroup: new(int64(4000)),
+		}
+		c := BuildStatefulSet(dn, RenderOptions{Replicas: 1}).
+			Spec.Template.Spec.InitContainers[0]
+		assert.NotContains(t, c.Command[2], "chown")
+		assert.NotContains(t, c.SecurityContext.Capabilities.Add,
+			corev1.Capability("CHOWN"))
+	})
 }

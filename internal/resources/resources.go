@@ -863,9 +863,15 @@ func containerSecurityContext() *corev1.SecurityContext {
 	}
 }
 
-// dataStickySecurityContext runs as root with CAP_FOWNER alone, which lets
-// chmod set the sticky bit on a volume root another UID owns.
-func dataStickySecurityContext() *corev1.SecurityContext {
+// dataStickySecurityContext runs as root with CAP_FOWNER, which lets chmod set
+// the sticky bit on a volume root another UID owns. When chown is set it adds
+// CAP_CHOWN to give adopted entries to the runtime user and CAP_DAC_READ_SEARCH
+// to traverse directories that user cannot yet enter.
+func dataStickySecurityContext(chown bool) *corev1.SecurityContext {
+	add := []corev1.Capability{"FOWNER"}
+	if chown {
+		add = append(add, "CHOWN", "DAC_READ_SEARCH")
+	}
 	return &corev1.SecurityContext{
 		AllowPrivilegeEscalation: new(false),
 		ReadOnlyRootFilesystem:   new(true),
@@ -873,7 +879,7 @@ func dataStickySecurityContext() *corev1.SecurityContext {
 		RunAsUser:                new(int64(0)),
 		Capabilities: &corev1.Capabilities{
 			Drop: []corev1.Capability{"ALL"},
-			Add:  []corev1.Capability{"FOWNER"},
+			Add:  add,
 		},
 	}
 }
