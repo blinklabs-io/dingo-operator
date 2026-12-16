@@ -209,6 +209,7 @@ func (in *DingoNodeSpec) DeepCopyInto(out *DingoNodeSpec) {
 		(*in).DeepCopyInto(*out)
 	}
 	in.RelayService.DeepCopyInto(&out.RelayService)
+	out.NodeToClient = in.NodeToClient
 	if in.PodLabels != nil {
 		in, out := &in.PodLabels, &out.PodLabels
 		*out = make(map[string]string, len(*in))

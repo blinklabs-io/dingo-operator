@@ -1970,9 +1970,10 @@ func (r *DingoNodeReconciler) refreshOnChainCounter(
 	// the condition: an absent condition is indistinguishable from a feature
 	// that was never wired up, and "looked applied but wasn't" is a failure mode
 	// this repo has already been bitten by more than once.
-	if !bp.NodeToClient.Enabled {
+	if !resources.NodeToClientEnabled(dn) {
 		r.setOnChainUnavailable(dn, "Disabled",
-			"spec.blockProducer.nodeToClient.enabled is false, so the node "+
+			"neither spec.blockProducer.nodeToClient.enabled nor "+
+				"spec.nodeToClient.enabled is true, so the node "+
 				"binds node-to-client to loopback and the on-chain counter "+
 				"cannot be read; opcert counters are validated against "+
 				"status.opcert.onDiskCounter only")

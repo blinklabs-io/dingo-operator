@@ -1092,3 +1092,29 @@ func TestValidateSpecChecksSpecEnv(t *testing.T) {
 	dn.Spec.Env = []corev1.EnvVar{{Name: "AWS_REGION", Value: "x"}}
 	require.ErrorContains(t, validateSpec(dn), "must use valueFrom")
 }
+
+func TestValidateSpecAutoRotationTopLevelNodeToClient(t *testing.T) {
+	t.Parallel()
+	poolID := strings.Repeat("ab", 28)
+	dn := &dingov1alpha1.DingoNode{Spec: dingov1alpha1.DingoNodeSpec{
+		Role:     dingov1alpha1.RoleBlockProducer,
+		Network:  "preview",
+		Topology: validTopology,
+		BlockProducer: &dingov1alpha1.BlockProducerSpec{
+			PoolID: poolID,
+			Keys:   dingov1alpha1.KeysSpec{SecretRef: "keys"},
+			Rotation: dingov1alpha1.RotationSpec{
+				Mode: dingov1alpha1.RotationModeAuto,
+				ColdSigner: dingov1alpha1.ColdSignerSpec{
+					Type:          dingov1alpha1.ColdSignerBursa,
+					Endpoint:      "https://signer:8443",
+					MTLSSecretRef: "signer-mtls",
+					ColdKeyHash:   poolID,
+				},
+			},
+		},
+	}}
+	require.ErrorContains(t, validateSpec(dn), "nodeToClient")
+	dn.Spec.NodeToClient.Enabled = true
+	require.NoError(t, validateSpec(dn))
+}

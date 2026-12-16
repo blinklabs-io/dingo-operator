@@ -180,7 +180,7 @@ func TestBuildEnv(t *testing.T) {
 		env = envMap(dn, RenderOptions{})
 		assert.Equal(t, "0.0.0.0", env["CARDANO_PRIVATE_BIND_ADDR"])
 
-		// Relays get no NetworkPolicy, so they never expose it this way.
+		// A relay binds it only through spec.nodeToClient, not by default.
 		relay := relayNode()
 		assert.NotContains(
 			t,
@@ -1515,4 +1515,76 @@ func TestBuildStatefulSetSetsExplicitZeroPartition(t *testing.T) {
 		"a nil RollingUpdate is not defaulted and recreates pods from the old revision")
 	require.NotNil(t, sts.Spec.UpdateStrategy.RollingUpdate.Partition)
 	assert.Equal(t, int32(0), *sts.Spec.UpdateStrategy.RollingUpdate.Partition)
+}
+
+func TestNodeToClientOptIn(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		node   func() *dingov1alpha1.DingoNode
+		listen bool
+	}{
+		{"relay default", relayNode, false},
+		{"relay opt-in", func() *dingov1alpha1.DingoNode {
+			dn := relayNode()
+			dn.Spec.NodeToClient.Enabled = true
+			return dn
+		}, true},
+		{"block producer default", bpNode, false},
+		{"block producer legacy field", func() *dingov1alpha1.DingoNode {
+			dn := bpNode()
+			dn.Spec.BlockProducer.NodeToClient.Enabled = true
+			return dn
+		}, true},
+		{"block producer top-level field", func() *dingov1alpha1.DingoNode {
+			dn := bpNode()
+			dn.Spec.NodeToClient.Enabled = true
+			return dn
+		}, true},
+		{"block producer both fields", func() *dingov1alpha1.DingoNode {
+			dn := bpNode()
+			dn.Spec.NodeToClient.Enabled = true
+			dn.Spec.BlockProducer.NodeToClient.Enabled = true
+			return dn
+		}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dn := tt.node()
+			env := envMap(dn, RenderOptions{})
+			rules := rulesForPort(BuildNetworkPolicy(dn), PortNodeToClient)
+			assert.Equal(t, tt.listen, NodeToClientEnabled(dn))
+			if !tt.listen {
+				assert.NotContains(t, env, "CARDANO_PRIVATE_BIND_ADDR")
+				assert.Empty(t, rules)
+				return
+			}
+			assert.Equal(t, "0.0.0.0", env["CARDANO_PRIVATE_BIND_ADDR"])
+			require.Len(t, rules, 1)
+			want := map[string]string{
+				NodeToClientAccessLabel: NodeToClientAccessAllowed,
+			}
+			require.Len(t, rules[0].From, 2)
+			assert.Equal(t, want, rules[0].From[0].PodSelector.MatchLabels)
+			assert.Nil(t, rules[0].From[0].NamespaceSelector)
+			assert.Equal(t, want, rules[0].From[1].PodSelector.MatchLabels)
+			assert.Equal(t, want, rules[0].From[1].NamespaceSelector.MatchLabels)
+		})
+	}
+}
+
+func TestRelayNodeToClientService(t *testing.T) {
+	t.Parallel()
+
+	dn := relayNode()
+	dn.Spec.NodeToClient.Enabled = true
+	var found bool
+	for _, p := range BuildPrivateService(dn).Spec.Ports {
+		if p.Port == PortNodeToClient {
+			found = true
+		}
+	}
+	assert.True(t, found, "private Service must expose node-to-client")
 }

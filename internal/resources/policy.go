@@ -80,8 +80,9 @@ const MetricsAccessLabel = "dingo.blinklabs.io/metrics"
 
 // BuildNetworkPolicy restricts inbound traffic to managed nodes. Relays accept
 // node-to-node traffic on the relay port and metrics only from labelled clients.
-// Block producers additionally limit node-to-node ingress to declared relays,
-// and admit node-to-client only for opted-in clients when NtC is enabled.
+// Block producers additionally limit node-to-node ingress to declared relays.
+// A node of either role admits node-to-client only from opted-in clients, and
+// only while NodeToClientEnabled reports it on.
 // Egress is left open so the node can reach DNS, peers, and Mithril aggregators.
 func BuildNetworkPolicy(
 	dn *dingov1alpha1.DingoNode,
@@ -115,7 +116,7 @@ func BuildNetworkPolicy(
 	// to labelled peers while the operator, which keys off the spec field, never
 	// queries it — policy and listener disagreeing in the direction that grants
 	// access.
-	if bp := dn.Spec.BlockProducer; bp != nil && bp.NodeToClient.Enabled {
+	if NodeToClientEnabled(dn) {
 		ingress = append(ingress, nodeToClientIngress(tcp))
 	}
 	for _, listener := range apiListeners(dn) {

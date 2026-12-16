@@ -433,15 +433,17 @@ type HASpec struct {
 type NodeToClientSpec struct {
 	// Enabled binds Dingo's node-to-client listener to all pod interfaces
 	// (CARDANO_PRIVATE_BIND_ADDR=0.0.0.0) rather than loopback. Access is still
-	// governed by the block producer's NetworkPolicy, which admits the port only
+	// governed by the node's NetworkPolicy, which admits the port only
 	// from clients labelled dingo.blinklabs.io/node-to-client=allowed — declared
 	// relay peers get the node-to-node port and nothing more. The policy rule is
-	// emitted only while this is true, so the listener and the policy cannot
-	// disagree.
+	// emitted only while node-to-client is enabled, so the listener and the
+	// policy cannot disagree. spec.nodeToClient enables it on any role and
+	// spec.blockProducer.nodeToClient on a block producer; either one is
+	// enough, and neither turns the other off.
 	//
-	// While this is false the operator cannot query the on-chain opcert counter,
-	// so counter validation falls back to the operator's own last accepted
-	// counter (status.opcert.onDiskCounter).
+	// While neither is true the operator cannot query a block producer's
+	// on-chain opcert counter, so counter validation falls back to the
+	// operator's own last accepted counter (status.opcert.onDiskCounter).
 	// +optional
 	Enabled bool `json:"enabled,omitempty"`
 }
@@ -880,6 +882,13 @@ type DingoNodeSpec struct {
 	// RelayService publishes only P2P on the <name>-relay Service.
 	// +optional
 	RelayService RelayServiceSpec `json:"relayService,omitempty"`
+	// NodeToClient exposes the node-to-client interface of a node of any role
+	// to clients labelled dingo.blinklabs.io/node-to-client=allowed, for
+	// example a relay serving transaction submission or local-state-query to
+	// other workloads. It is on when this or, for a block producer,
+	// spec.blockProducer.nodeToClient is enabled.
+	// +optional
+	NodeToClient NodeToClientSpec `json:"nodeToClient,omitempty"`
 	// PodLabels are extra labels for the pod template only; they are not added
 	// to selectors, Services or other objects. Use them to carry labels that
 	// PodMonitors or other tooling read from the pod (for example the alias,
