@@ -15,6 +15,9 @@
 package resources
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 
 	dingov1alpha1 "github.com/blinklabs-io/dingo-operator/api/v1alpha1"
@@ -163,7 +166,9 @@ func TestDataVolumeAdoptedOwnership(t *testing.T) {
 		gid  string
 	}{
 		{name: "default", dn: relayNode(), uid: "1000", gid: "1000"},
-		{name: "custom ids", dn: custom, uid: "2000", gid: "3000"},
+		// Dingo creates files under the setgid fsGroup root with the
+		// fsGroup, so adopted entries get that group, not runAsGroup.
+		{name: "custom ids", dn: custom, uid: "2000", gid: "1000"},
 		{name: "group from fsGroup", dn: groupFromFSGroup,
 			uid: "2000", gid: "4000"},
 	} {
@@ -200,4 +205,23 @@ func TestDataVolumeAdoptedOwnership(t *testing.T) {
 		assert.NotContains(t, c.SecurityContext.Capabilities.Add,
 			corev1.Capability("CHOWN"))
 	})
+}
+
+// A failed sticky-bit chmod must fail the init container even when the chown
+// that follows it succeeds, or Dingo starts on a volume root it refuses.
+func TestDataVolumeScriptFailsWhenChmodFails(t *testing.T) {
+	t.Parallel()
+	if _, err := os.Stat(dataMountPath); err == nil {
+		t.Skip(dataMountPath + " exists on this host")
+	}
+	stubs := t.TempDir()
+	for name, status := range map[string]string{
+		"chmod": "1", "find": "0",
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(stubs, name),
+			[]byte("#!/bin/sh\nexit "+status+"\n"), 0o755))
+	}
+	cmd := exec.Command("/bin/sh", "-c", dataVolumeScript(1000, 1000, true))
+	cmd.Env = []string{"PATH=" + stubs}
+	require.Error(t, cmd.Run(), "the script exits non-zero")
 }

@@ -138,22 +138,17 @@ func keysScript(dn *dingov1alpha1.DingoNode) string {
 	return prepareBlockProducerKeysScript
 }
 
-// dataVolumeOwner returns the uid and gid Dingo runs as, and whether both are
-// known. A custom pod security context without runAsUser leaves the uid to the
-// image, so ownership cannot be fixed.
+// dataVolumeOwner returns the uid and group adopted data volume entries are
+// given, and whether the uid is known. A custom pod security context without
+// runAsUser leaves the uid to the image, so ownership cannot be fixed. The
+// group is the fsGroup: Dingo's own files under the setgid volume root inherit
+// it, and the kubelet's OnRootMismatch check compares the root against it.
 func dataVolumeOwner(dn *dingov1alpha1.DingoNode) (int64, int64, bool) {
 	context := podSecurityContext(dn)
-	if context.RunAsUser == nil {
+	if context.RunAsUser == nil || context.FSGroup == nil {
 		return 0, 0, false
 	}
-	gid := context.RunAsGroup
-	if gid == nil {
-		gid = context.FSGroup
-	}
-	if gid == nil {
-		return 0, 0, false
-	}
-	return *context.RunAsUser, *gid, true
+	return *context.RunAsUser, *context.FSGroup, true
 }
 
 // dataVolumeScript sets the sticky bit on the volume root and, when the runtime
@@ -161,14 +156,15 @@ func dataVolumeOwner(dn *dingov1alpha1.DingoNode) (int64, int64, bool) {
 // the runtime user unable to rename a temporary file over an entry another UID
 // owns, even where the group may write it. Matching on ownership leaves an
 // already adopted volume untouched, so a restart does not rewrite the chain.
+// set -e keeps a failed chmod from being masked by the find that follows it.
 func dataVolumeScript(uid, gid int64, owned bool) string {
 	script := "[ -k " + dataMountPath + " ] || chmod +t " + dataMountPath
 	if !owned {
 		return script
 	}
 	u := strconv.FormatInt(uid, 10)
-	return script + "\nfind " + dataMountPath + " -xdev ! -user " + u +
-		" -exec chown -h " + u + ":" + strconv.FormatInt(gid, 10) + " {} +"
+	return "set -e\n" + script + "\nfind " + dataMountPath + " -xdev ! -user " +
+		u + " -exec chown -h " + u + ":" + strconv.FormatInt(gid, 10) + " {} +"
 }
 
 // initContainers sets the sticky bit on the data volume root, creates the
