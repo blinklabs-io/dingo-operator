@@ -31,6 +31,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 // podFetcher serves a scrape per pod name; a pod it has none for fails.
@@ -564,4 +565,45 @@ func TestStoppedProducerObservesWorkloadUntilShutdown(t *testing.T) {
 	require.False(t, r.refreshForgeStatus(t.Context(), dn))
 	require.Empty(t, dn.Status.Replicas)
 	require.Zero(t, dn.Status.KES.RemainingPeriods)
+}
+
+// The operator may list pods but not watch them, so a pod list through the
+// cached client would start an informer the API server refuses. A stopped
+// node's remaining pods are read through the uncached reader.
+func TestStoppedProducerListsPodsUncached(t *testing.T) {
+	t.Parallel()
+	dn := forgerNode("bp", "ns", conflictPoolID, "keys-a", 0)
+	dn.UID = types.UID("uid-bp")
+	dn.Spec.Replicas = new(int32(0))
+	sts := ownedWorkload(dn, dn, conflictPoolID, 0)
+	sts.Spec.Replicas = new(int32(0))
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: "bp-0", Namespace: dn.Namespace,
+		Labels: resources.Labels(dn),
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: "apps/v1", Kind: "StatefulSet",
+			Name: sts.Name, UID: sts.UID, Controller: new(true),
+		}},
+	}}
+	api := conflictClient(t, dn, sts, pod)
+	cached := interceptor.NewClient(
+		api.(client.WithWatch),
+		interceptor.Funcs{List: func(
+			ctx context.Context,
+			c client.WithWatch,
+			list client.ObjectList,
+			opts ...client.ListOption,
+		) error {
+			if _, ok := list.(*corev1.PodList); ok {
+				return errors.New("pods: watch forbidden")
+			}
+			return c.List(ctx, list, opts...)
+		}},
+	)
+	r := &DingoNodeReconciler{
+		Client: cached, Scheme: api.Scheme(), APIReader: api,
+		ForgeStatus: podFetcher{"bp-0": kesScrape(40, 900, 7)},
+	}
+	require.False(t, r.refreshForgeStatus(t.Context(), dn))
+	require.Equal(t, int64(40), dn.Status.KES.RemainingPeriods)
 }

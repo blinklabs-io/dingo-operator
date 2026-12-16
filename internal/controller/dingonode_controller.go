@@ -1378,7 +1378,7 @@ func (r *DingoNodeReconciler) refreshForgeStatus(
 			}
 			if replicas == 0 {
 				pods := &corev1.PodList{}
-				if err := r.List(ctx, pods,
+				if err := r.uncachedReader().List(ctx, pods,
 					client.InNamespace(dn.Namespace),
 					client.MatchingLabels(resources.Labels(dn)),
 				); err != nil {
