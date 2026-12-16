@@ -130,7 +130,7 @@ func TestDataVolumeStickyInitContainer(t *testing.T) {
 			assert.Equal(t, []corev1.Capability{"ALL"},
 				security.Capabilities.Drop)
 			assert.Equal(t, []corev1.Capability{
-				"FOWNER", "CHOWN", "DAC_READ_SEARCH",
+				"FOWNER", "CHOWN", "DAC_OVERRIDE",
 			}, security.Capabilities.Add)
 		})
 	}
@@ -169,8 +169,10 @@ func TestDataVolumeAdoptedOwnership(t *testing.T) {
 		// Dingo creates files under the setgid fsGroup root with the
 		// fsGroup, so adopted entries get that group, not runAsGroup.
 		{name: "custom ids", dn: custom, uid: "2000", gid: "1000"},
-		{name: "group from fsGroup", dn: groupFromFSGroup,
-			uid: "2000", gid: "4000"},
+		{
+			name: "group from fsGroup", dn: groupFromFSGroup,
+			uid: "2000", gid: "4000",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

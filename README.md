@@ -866,7 +866,7 @@ provide `/bin/sh`, `chmod`, `find` and `chown`, as the `mithril-sync` and key
 preparation init containers already require.
 
 The volume root is usually owned by root, so this container runs as UID 0 with
-`CAP_FOWNER`, plus `CAP_CHOWN` and `CAP_DAC_READ_SEARCH` when it changes
+`CAP_FOWNER`, plus `CAP_CHOWN` and `CAP_DAC_OVERRIDE` when it changes
 ownership: every other capability is dropped, the root filesystem is read-only
 and privilege escalation is disabled. The pod therefore needs a namespace that
 admits the `baseline` Pod Security Standard; `restricted` refuses a root

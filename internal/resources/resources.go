@@ -865,12 +865,14 @@ func containerSecurityContext() *corev1.SecurityContext {
 
 // dataStickySecurityContext runs as root with CAP_FOWNER, which lets chmod set
 // the sticky bit on a volume root another UID owns. When chown is set it adds
-// CAP_CHOWN to give adopted entries to the runtime user and CAP_DAC_READ_SEARCH
-// to traverse directories that user cannot yet enter.
+// CAP_CHOWN to give adopted entries to the runtime user and CAP_DAC_OVERRIDE
+// to traverse directories that user cannot yet enter. CAP_DAC_OVERRIDE is used
+// because the baseline Pod Security Standard allows it and not
+// CAP_DAC_READ_SEARCH.
 func dataStickySecurityContext(chown bool) *corev1.SecurityContext {
 	add := []corev1.Capability{"FOWNER"}
 	if chown {
-		add = append(add, "CHOWN", "DAC_READ_SEARCH")
+		add = append(add, "CHOWN", "DAC_OVERRIDE")
 	}
 	return &corev1.SecurityContext{
 		AllowPrivilegeEscalation: new(false),
