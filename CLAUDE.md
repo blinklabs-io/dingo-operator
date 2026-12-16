@@ -114,8 +114,10 @@ the regenerated files (`config/crd/bases/*.yaml`, `config/rbac/role.yaml`,
 - securityContext defaults: managed Dingo containers run non-root with
   numeric IDs because `runAsNonRoot` cannot verify the image's named `dingo`
   user. The one exception is the `data-volume-sticky-bit` init container, which
-  runs as root with only `CAP_FOWNER` to set the sticky bit on the fsGroup
-  data volume root (see README "Data volume permissions"). The canonical
+  runs as root with `CAP_FOWNER` to set the sticky bit on the fsGroup data
+  volume root. Only when `spec.podSecurityContext` sets `runAsUser` does it
+  also add `CAP_CHOWN` and `CAP_DAC_OVERRIDE`, to give adopted entries to the
+  runtime user and fsGroup (see README "Data volume permissions"). The canonical
   `ghcr.io/blinklabs-io/dingo` image uses `100:101` for `runAsUser:runAsGroup`
   and `fsGroup` through v0.69.x, including `/ipc` ownership; v0.70.0 and later
   use `1000:1000` for both the process and `/ipc`.
