@@ -869,8 +869,8 @@ The volume root is usually owned by root, so this container runs as UID 0 with
 `CAP_FOWNER`, plus `CAP_CHOWN` and `CAP_DAC_OVERRIDE` when it changes
 ownership: every other capability is dropped, the root filesystem is read-only
 and privilege escalation is disabled. The pod therefore needs a namespace that
-admits the `baseline` Pod Security Standard; `restricted` refuses a root
-container.
+admits the `baseline` Pod Security Standard (`privileged` with
+`spec.hostNetwork`); `restricted` refuses a root container.
 
 Dingo's UNIX socket is at `/ipc/dingo/dingo.socket` (`DINGO_SOCKET_PATH`), not
 in the `/ipc` volume root. That root is an `emptyDir` writable by every user,
@@ -1027,21 +1027,32 @@ externalTrafficPolicy, loadBalancerSourceRanges, nodePort, and hostPort. HostPor
 requires CNI support and sufficient hosts for replicas. Keep the original
 ClusterIP endpoint while migrating existing clients to the tiered Services.
 
-A hostPort reaches the pod through NAT in both directions: inbound traffic is
-DNATed to the container port and outbound traffic is masqueraded from another
-source port, so a topology peer's connection can be remapped and no longer
-matches the peer's address and port. Set `spec.hostNetwork: true` on a relay to
-run it in the host network namespace instead: it listens on
+A hostPort DNATs inbound traffic to the container port, and depending on the
+CNI's masquerade configuration the pod's outbound traffic can leave from
+another source port, so a topology peer's connection can be remapped and no
+longer match the peer's address and port. Set `spec.hostNetwork: true` on a
+relay to run it in the host network namespace instead: it listens on
 `relayService.port` on the host and dials out from that port with no NAT. The
 pod uses `dnsPolicy: ClusterFirstWithHostNet`. `relayService.hostPort` must be
-unset or equal `relayService.port`, and a block producer is rejected. The
-node-to-client, metrics, health and API ports also bind on the host and must be
-free there, so run one pod per host. NetworkPolicy does not apply to host-network
-pods, so the operator's policy does not restrict them; restrict access at the
-host firewall. A block producer admits the relays in its `topology.relayRefs` by
-pod selector, and Kubernetes leaves it undefined whether that matches traffic
-from a host-network pod, so add the relay host's address to the producer's
-`relayService.ingressFrom`. The default is the pod network.
+unset or equal `relayService.port`, and a block producer is rejected.
+
+A host-network pod needs a namespace that admits the `privileged` Pod Security
+Standard. The node-to-client, metrics, API and (when the image supports health
+probes) health ports also bind on the host, and the node-to-client loopback
+listener is the host's loopback, shared with every host process and
+host-network pod. Kubernetes defaults each container port of a host-network pod
+to a hostPort, so the scheduler places at most one such pod per host and a
+second replica stays Pending; it does not check ports a host process outside
+Kubernetes already uses. Kubernetes leaves NetworkPolicy for host-network pods
+undefined and most plugins treat their traffic as node traffic, so the
+operator's policy cannot be relied on to restrict them; restrict access at the
+host firewall. NetworkPolicy always admits traffic from a pod's own node, so
+keep a host-network relay off its block producer's host with `spec.affinity`. A
+block producer admits the relays in its `topology.relayRefs` by pod selector,
+which may not match a host-network pod, so add the address of every host the
+relay can run on to the producer's `relayService.ingressFrom`, or pin the relay
+to its hosts with `spec.nodeSelector` or `spec.affinity`. The default is the
+pod network.
 
 `spec.podLabels` adds labels to the pod template only (not to selectors,
 Services or other objects), for example the alias, azs and group labels a

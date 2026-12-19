@@ -470,7 +470,7 @@ func validateRelayPort(dn *dingov1alpha1.DingoNode) error {
 		if dn.Spec.Role == dingov1alpha1.RoleBlockProducer {
 			return errors.New(
 				"spec.hostNetwork is not supported for a blockProducer: " +
-					"NetworkPolicy does not apply to host-network pods",
+					"NetworkPolicy is undefined for host-network pods",
 			)
 		}
 		if hp := dn.Spec.RelayService.HostPort; hp != 0 && hp != RelayPort(dn) {

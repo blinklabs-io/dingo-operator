@@ -952,17 +952,24 @@ type DingoNodeSpec struct {
 	// listens on relayService.port directly on the host and dials out from
 	// that port with no NAT. Use it for a relay whose published address and
 	// port must match the ones its connections come from, which a hostPort
-	// cannot do: hostPort DNATs inbound traffic and masquerades outbound
-	// traffic from another port. relayService.hostPort must be unset or equal
-	// relayService.port. Every managed listener (node-to-client 3002, metrics
-	// 12798, health 12799 and any enabled API port) binds on the host, so
-	// only one pod of such a node fits on a host and the ports must be free
-	// there. NetworkPolicy does not apply to host-network pods, so the
-	// operator's policy does not restrict them and a block producer is
-	// rejected. A block producer admits the relays in its topology.relayRefs
-	// by pod selector, and Kubernetes leaves it undefined whether that
-	// matches traffic from a host-network pod, so add the relay host's
-	// address to the producer's relayService.ingressFrom. Defaults to false.
+	// does not guarantee: hostPort DNATs inbound traffic, and depending on the
+	// CNI the outbound traffic can be masqueraded from another port.
+	// relayService.hostPort must be unset or equal relayService.port. Every
+	// managed listener (node-to-client 3002, metrics 12798, health 12799 when
+	// the image supports health probes, and any enabled API port) binds on
+	// the host, and the node-to-client loopback listener is the host's
+	// loopback. Kubernetes defaults each container port of a host-network
+	// pod to a hostPort, so the scheduler places at most one such pod per
+	// host and a second one stays Pending; a host process using one of these
+	// ports is not checked. A host-network pod needs a namespace that admits
+	// the privileged Pod Security level. Kubernetes leaves NetworkPolicy
+	// for host-network pods undefined and most plugins treat their traffic
+	// as node traffic, so the operator's policy cannot be relied on to
+	// restrict them and a block producer is rejected. A block producer
+	// admits the relays in its topology.relayRefs by pod selector, which
+	// may not match a host-network pod, so add the address of every host
+	// the relay can run on to the producer's relayService.ingressFrom.
+	// Defaults to false.
 	// +optional
 	HostNetwork bool `json:"hostNetwork,omitempty"`
 	// PodSecurityContext overrides the operator's secure defaults.
