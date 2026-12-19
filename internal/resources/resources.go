@@ -950,6 +950,10 @@ func BuildStatefulSet(
 		Affinity:                      affinity(dn),
 		TerminationGracePeriodSeconds: &grace,
 	}
+	if dn.Spec.HostNetwork {
+		podSpec.HostNetwork = true
+		podSpec.DNSPolicy = corev1.DNSClusterFirstWithHostNet
+	}
 
 	return &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{

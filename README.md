@@ -1027,6 +1027,22 @@ externalTrafficPolicy, loadBalancerSourceRanges, nodePort, and hostPort. HostPor
 requires CNI support and sufficient hosts for replicas. Keep the original
 ClusterIP endpoint while migrating existing clients to the tiered Services.
 
+A hostPort reaches the pod through NAT in both directions: inbound traffic is
+DNATed to the container port and outbound traffic is masqueraded from another
+source port, so a topology peer's connection can be remapped and no longer
+matches the peer's address and port. Set `spec.hostNetwork: true` on a relay to
+run it in the host network namespace instead: it listens on
+`relayService.port` on the host and dials out from that port with no NAT. The
+pod uses `dnsPolicy: ClusterFirstWithHostNet`. `relayService.hostPort` must be
+unset or equal `relayService.port`, and a block producer is rejected. The
+node-to-client, metrics, health and API ports also bind on the host and must be
+free there, so run one pod per host. NetworkPolicy does not apply to host-network
+pods, so the operator's policy does not restrict them; restrict access at the
+host firewall. A block producer admits the relays in its `topology.relayRefs` by
+pod selector, and Kubernetes leaves it undefined whether that matches traffic
+from a host-network pod, so add the relay host's address to the producer's
+`relayService.ingressFrom`. The default is the pod network.
+
 `spec.podLabels` adds labels to the pod template only (not to selectors,
 Services or other objects), for example the alias, azs and group labels a
 PodMonitor reads from a node moved from the dingo Helm chart. The managed

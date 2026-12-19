@@ -236,3 +236,78 @@ func TestTemplateRelayPort(t *testing.T) {
 		})
 	}
 }
+
+func TestHostNetworkPodSpec(t *testing.T) {
+	t.Parallel()
+
+	dn := relayNode()
+	pod := BuildStatefulSet(dn, RenderOptions{Replicas: 1}).Spec.Template.Spec
+	assert.False(t, pod.HostNetwork)
+	assert.Empty(t, pod.DNSPolicy, "default pod spec must not change")
+
+	dn.Spec.HostNetwork = true
+	dn.Spec.RelayService.Port = chartRelayPort
+	pod = BuildStatefulSet(dn, RenderOptions{Replicas: 1}).Spec.Template.Spec
+	assert.True(t, pod.HostNetwork)
+	assert.Equal(t, corev1.DNSClusterFirstWithHostNet, pod.DNSPolicy)
+	cp := relayPortContainerPort(t, dn)
+	assert.Equal(t, int32(chartRelayPort), cp.ContainerPort)
+	assert.Equal(t, "3010", envMap(dn, RenderOptions{})["CARDANO_PORT"])
+}
+
+func TestValidateHostNetwork(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		mutate  func(*dingov1alpha1.DingoNode)
+		wantErr string
+	}{
+		{
+			name:   "relay on the default port",
+			mutate: func(dn *dingov1alpha1.DingoNode) {},
+		},
+		{
+			name: "hostPort equal to the relay port",
+			mutate: func(dn *dingov1alpha1.DingoNode) {
+				dn.Spec.RelayService.Port = chartRelayPort
+				dn.Spec.RelayService.HostPort = chartRelayPort
+			},
+		},
+		{
+			name: "hostPort differing from the relay port",
+			mutate: func(dn *dingov1alpha1.DingoNode) {
+				dn.Spec.RelayService.HostPort = 31000
+			},
+			wantErr: "relayService.hostPort 31000 must equal relayService.port",
+		},
+		{
+			name: "block producer",
+			mutate: func(dn *dingov1alpha1.DingoNode) {
+				dn.Spec.Role = dingov1alpha1.RoleBlockProducer
+			},
+			wantErr: "spec.hostNetwork is not supported for a blockProducer",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dn := relayNode()
+			dn.Spec.HostNetwork = true
+			tt.mutate(dn)
+			err := ValidateAPIs(dn)
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+
+	t.Run("hostPort without hostNetwork", func(t *testing.T) {
+		t.Parallel()
+		dn := relayNode()
+		dn.Spec.RelayService.HostPort = 31000
+		require.NoError(t, ValidateAPIs(dn))
+	})
+}
