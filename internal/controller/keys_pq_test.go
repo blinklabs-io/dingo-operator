@@ -1,0 +1,307 @@
+// Copyright 2026 Blink Labs Software
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package controller
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"testing"
+
+	dingov1alpha1 "github.com/blinklabs-io/dingo-operator/api/v1alpha1"
+	"github.com/blinklabs-io/dingo-operator/internal/test/devnet"
+	"github.com/blinklabs-io/gouroboros/cbor"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+)
+
+const (
+	pqKESType    = "KesSigningKeyPQ_sum6kes_fndsa512_EXPERIMENTAL"
+	pqKESHCType  = "KesSigningKeyPQ_sum6kes_fndsa512_hashed_compact_EXPERIMENTAL"
+	pqKESMLType  = "KesSigningKeyPQ_sum6kes_mldsa44_EXPERIMENTAL"
+	pqVRFType    = "VrfSigningKeyPQ_lav128_EXPERIMENTAL"
+	pqOpCertType = "NodeOperationalCertificatePQ_EXPERIMENTAL"
+)
+
+// pqEnvelope renders payload (any CBOR-encodable value) as a text envelope.
+func pqEnvelope(t *testing.T, envType string, payload any) []byte {
+	t.Helper()
+	enc, err := cbor.Encode(payload)
+	require.NoError(t, err)
+	return pqEnvelopeHex(t, envType, hex.EncodeToString(enc))
+}
+
+func pqEnvelopeHex(t *testing.T, envType, cborHex string) []byte {
+	t.Helper()
+	out, err := json.Marshal(map[string]string{
+		"type": envType, "description": "test", "cborHex": cborHex,
+	})
+	require.NoError(t, err)
+	return out
+}
+
+// pqBundle returns a key bundle whose files carry post-quantum envelopes with
+// structured (non byte string) payloads.
+func pqBundle(t *testing.T) map[string][]byte {
+	t.Helper()
+	return map[string][]byte{
+		keyFileKES: pqEnvelope(t, pqKESType, []any{
+			uint64(0), []byte("kes-state"),
+		}),
+		keyFileVRF: pqEnvelope(t, pqVRFType, []byte("vrf-seed")),
+		keyFileOpCert: pqEnvelope(t, pqOpCertType, []any{
+			[]any{[]byte("hot"), uint64(7), uint64(3), []byte("sig")},
+			[]byte("cold"),
+		}),
+	}
+}
+
+func pqNode(poolID string) *dingov1alpha1.DingoNode {
+	return &dingov1alpha1.DingoNode{
+		Spec: dingov1alpha1.DingoNodeSpec{
+			Role: dingov1alpha1.RoleBlockProducer,
+			BlockProducer: &dingov1alpha1.BlockProducerSpec{
+				PoolID:           poolID,
+				MaxKESEvolutions: 62,
+				Keys:             dingov1alpha1.KeysSpec{SecretRef: "keys"},
+			},
+		},
+	}
+}
+
+func TestValidateKeysSecretPostQuantum(t *testing.T) {
+	t.Parallel()
+	classical, err := mustClassical(t).SecretData(3, 5)
+	require.NoError(t, err)
+
+	tests := []struct {
+		name    string
+		data    map[string][]byte
+		wantPQ  bool
+		wantErr string
+	}{
+		{name: "structural PQ bundle", data: pqBundle(t), wantPQ: true},
+		{
+			name: "hashed-compact KES variant",
+			data: withKey(pqBundle(t), keyFileKES, pqEnvelope(
+				t, pqKESHCType, []any{uint64(0), []byte("x")},
+			)),
+			wantPQ: true,
+		},
+		{
+			name: "ML-DSA KES variant",
+			data: withKey(pqBundle(t), keyFileKES, pqEnvelope(
+				t, pqKESMLType, []any{uint64(0), []byte("x")},
+			)),
+			wantPQ: true,
+		},
+		{
+			name:   "node.cert name",
+			data:   renameKey(pqBundle(t), keyFileOpCert, keyFileNodeCert),
+			wantPQ: true,
+		},
+		{
+			name:    "mixed: classical KES with PQ VRF and opcert",
+			data:    withKey(pqBundle(t), keyFileKES, classical[keyFileKES]),
+			wantErr: "mixes post-quantum and classical",
+		},
+		{
+			name: "mixed: classical opcert",
+			data: withKey(
+				pqBundle(t),
+				keyFileOpCert,
+				classical[keyFileOpCert],
+			),
+			wantErr: "mixes post-quantum and classical",
+		},
+		{
+			name:    "mixed: classical VRF",
+			data:    withKey(pqBundle(t), keyFileVRF, classical[keyFileVRF]),
+			wantErr: "mixes post-quantum and classical",
+		},
+		{
+			name: "wrong kind: VRF file holds a KES type",
+			data: withKey(pqBundle(t), keyFileVRF, pqEnvelope(
+				t, pqKESType, []byte("x"),
+			)),
+			wantErr: keyFileVRF,
+		},
+		{
+			name: "wrong kind: opcert file holds a VRF type",
+			data: withKey(pqBundle(t), keyFileOpCert, pqEnvelope(
+				t, pqVRFType, []byte("x"),
+			)),
+			wantErr: keyFileOpCert,
+		},
+		{
+			name: "bad hex",
+			data: withKey(pqBundle(t), keyFileKES,
+				pqEnvelopeHex(t, pqKESType, "zz")),
+			wantErr: "cborHex",
+		},
+		{
+			name: "empty cborHex",
+			data: withKey(pqBundle(t), keyFileVRF,
+				pqEnvelopeHex(t, pqVRFType, "")),
+			wantErr: "holds no key material",
+		},
+		{
+			name: "truncated cbor",
+			data: withKey(pqBundle(t), keyFileKES,
+				pqEnvelopeHex(t, pqKESType, "8200")),
+			wantErr: "cbor",
+		},
+		{
+			name: "trailing bytes",
+			data: withKey(pqBundle(t), keyFileKES,
+				pqEnvelopeHex(t, pqKESType, "4100"+"00")),
+			wantErr: "trailing",
+		},
+		{
+			name:    "not json",
+			data:    withKey(pqBundle(t), keyFileOpCert, []byte("nope")),
+			wantErr: keyFileOpCert,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// A pool ID that matches nothing in the bundle: the pool-ID
+			// check does not apply to a post-quantum bundle.
+			dn := pqNode(
+				"00112233445566778899aabbccddeeff00112233445566778899aabb",
+			)
+			state, err := validateKeysSecret(
+				&corev1.Secret{Data: tc.data}, dn,
+			)
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantPQ, state.PostQuantum)
+			assert.Zero(t, state.Counter)
+		})
+	}
+}
+
+func TestValidateKeysSecretClassicalNotPostQuantum(t *testing.T) {
+	t.Parallel()
+	keys := mustClassical(t)
+	data, err := keys.SecretData(3, 5)
+	require.NoError(t, err)
+	dn := pqNode(hex.EncodeToString(keys.PoolID))
+	state, err := validateKeysSecret(&corev1.Secret{Data: data}, dn)
+	require.NoError(t, err)
+	assert.False(t, state.PostQuantum)
+	assert.Equal(t, int64(3), state.Counter)
+}
+
+func mustClassical(t *testing.T) *devnet.PoolKeys {
+	t.Helper()
+	keys, err := devnet.GeneratePoolKeys(rand.Reader)
+	require.NoError(t, err)
+	return keys
+}
+
+func renameKey(m map[string][]byte, from, to string) map[string][]byte {
+	out := withKey(m, to, m[from])
+	delete(out, from)
+	return out
+}
+
+// A post-quantum bundle must not hold the pod template: a spec change rolls
+// the pod, and status says the keys were only checked structurally.
+func TestBlockProducerPostQuantumKeysDoNotHoldTemplate(t *testing.T) {
+	c, ctx := startEnv(t)
+	createNamespace(t, ctx, c, "pq-ns")
+
+	require.NoError(t, c.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "pool-keys", Namespace: "pq-ns"},
+		Data:       pqBundle(t),
+	}))
+	dn := blockProducerNode(
+		"bp",
+		"pq-ns",
+		"pool-keys",
+		"00112233445566778899aabbccddeeff00112233445566778899aabb",
+	)
+	dn.Spec.BlockProducer.Rotation.Mode = dingov1alpha1.RotationModeAssisted
+	require.NoError(t, c.Create(ctx, dn))
+	reconcile(t, ctx, reconcilerFor(c), "bp", "pq-ns")
+
+	key := types.NamespacedName{Name: "bp", Namespace: "pq-ns"}
+	got := &dingov1alpha1.DingoNode{}
+	require.NoError(t, c.Get(ctx, key, got))
+	cond := meta.FindStatusCondition(got.Status.Conditions, condKeysValid)
+	require.NotNil(t, cond)
+	assert.Equal(t, metav1.ConditionTrue, cond.Status)
+	assert.Equal(t, reasonPostQuantumStructural, cond.Reason)
+	assert.Contains(t, cond.Message, "structurally")
+	assert.Nil(t, meta.FindStatusCondition(got.Status.Conditions, condDegraded))
+	assert.Zero(t, got.Status.OpCert.OnDiskCounter)
+
+	// A spec change that alters the pod template must reach the pod.
+	require.NoError(t, c.Get(ctx, key, got))
+	got.Spec.Image.Tag = "pq-roll"
+	require.NoError(t, c.Update(ctx, got))
+	reconcile(t, ctx, reconcilerFor(c), "bp", "pq-ns")
+	assert.Equal(t, "ghcr.io/blinklabs-io/dingo:pq-roll",
+		podTemplate(t, ctx, c, "bp", "pq-ns").Spec.Containers[0].Image,
+		"a validated post-quantum bundle must not hold the template")
+
+	// A malformed PQ file is rejected and holds the template again.
+	secret := &corev1.Secret{}
+	skey := types.NamespacedName{Name: "pool-keys", Namespace: "pq-ns"}
+	require.NoError(t, c.Get(ctx, skey, secret))
+	secret.Data[keyFileKES] = pqEnvelopeHex(t, pqKESType, "zz")
+	require.NoError(t, c.Update(ctx, secret))
+	require.NoError(t, c.Get(ctx, key, got))
+	got.Spec.Image.Tag = "held"
+	require.NoError(t, c.Update(ctx, got))
+	reconcile(t, ctx, reconcilerFor(c), "bp", "pq-ns")
+	assert.Equal(t, "ghcr.io/blinklabs-io/dingo:pq-roll",
+		podTemplate(t, ctx, c, "bp", "pq-ns").Spec.Containers[0].Image,
+		"a malformed post-quantum bundle must hold the template")
+	require.NoError(t, c.Get(ctx, key, got))
+	cond = meta.FindStatusCondition(got.Status.Conditions, condKeysValid)
+	require.NotNil(t, cond)
+	assert.Equal(t, metav1.ConditionFalse, cond.Status)
+}
+
+// The operator cannot generate post-quantum keys, so Auto rotation refuses
+// them instead of failing to parse the staged opcert.
+func TestAutoRotateRefusesPostQuantumKeys(t *testing.T) {
+	t.Parallel()
+	f := newRotateFixture(t)
+	secret := f.secret(t)
+	secret.Data = pqBundle(t)
+	require.NoError(t, f.c.Update(context.Background(), secret))
+
+	f.r.autoRotate(context.Background(), f.dn)
+
+	assert.Zero(t, f.issuer.calls)
+	cond := f.issued(t)
+	require.NotNil(t, cond)
+	assert.Equal(t, metav1.ConditionFalse, cond.Status)
+	assert.Equal(t, "PostQuantumKeysUnsupported", cond.Reason)
+	assert.Equal(t, pqBundle(t), f.secret(t).Data)
+}

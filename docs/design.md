@@ -307,6 +307,22 @@ contract is:
   - The KES length check must precede the derivation: gouroboros
     `kes.PublicKey` slices the key at fixed depth-6 offsets with no bounds
     check and panics on a short key.
+- Post-quantum bundles: a bundle in which any file carries Dingo's
+  experimental post-quantum envelope type (`KesSigningKeyPQ_*`,
+  `VrfSigningKeyPQ_*`, `NodeOperationalCertificatePQ_*`) is judged as
+  post-quantum as a whole. Every required file must be a JSON envelope of the
+  post-quantum type for its kind whose `cborHex` is non-empty hex holding
+  exactly one well-formed CBOR item (the payload is a structure, not the
+  classical byte string); a classical, misfiled, malformed or empty file is
+  rejected, so a mixed bundle is refused. The operator links no post-quantum
+  cryptography, so the key lengths, KES binding, pool ID, opcert signature,
+  counter and KES period checks are not applied, the optional vote key is
+  still checked, and `status.opcert.onDiskCounter` is left untouched. An
+  accepted bundle reports `KeysValid=True`/`PostQuantumStructural` and rolls
+  the pod like any other; a rejected one holds the template as below. `Auto`
+  rotation cannot issue a post-quantum opcert and reports
+  `OpCertIssued=False`/`PostQuantumKeysUnsupported`; `MonitorOnly` and
+  `Assisted` behave as for classical keys.
 - With `spec.blockProducer.signingAgent` a remote Bursa KES agent signs
   block headers. `kes.skey` is then not required; its envelope and its
   binding to the opcert are not checked, and one left in the Secret is never

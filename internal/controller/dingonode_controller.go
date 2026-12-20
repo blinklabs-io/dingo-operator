@@ -881,15 +881,22 @@ func (r *DingoNodeReconciler) reconcileResources(
 				}
 				voteData, _, _ := voteKeyFile(secret.Data)
 				opts.MountVoteKey = voteData != nil
-				dn.Status.OpCert.OnDiskCounter = state.Counter
 				msg := fmt.Sprintf(
 					"opcert counter %d, kes start period %d",
 					state.Counter, state.KESPeriod,
 				)
+				reason := "OpCertAccepted"
+				if state.PostQuantum {
+					// There is no counter to record: leave the last classical
+					// reading rather than overwrite it with zero.
+					msg = postQuantumKeysMessage
+					reason = reasonPostQuantumStructural
+				} else {
+					dn.Status.OpCert.OnDiskCounter = state.Counter
+				}
 				if state.UnusedKESKey {
 					msg += "; " + unusedKESKeyMessage
 				}
-				reason := "OpCertAccepted"
 				if monitorOnly && live.exists && live.checksum != full {
 					reason = "OpCertObserved"
 					msg += "; replacement observed without delivery in MonitorOnly mode"
@@ -2072,7 +2079,11 @@ func (r *DingoNodeReconciler) refreshOnChainCounter(
 		logger.V(1).Info(
 			"on-chain opcert counter unavailable", "error", fetchErr.Error(),
 		)
-		attempt.reason, attempt.message = r.onChainFailureReason(ctx, dn, fetchErr)
+		attempt.reason, attempt.message = r.onChainFailureReason(
+			ctx,
+			dn,
+			fetchErr,
+		)
 	case !counter.Found:
 		attempt.reason = "PoolNotOnChain"
 		attempt.message = fmt.Sprintf(

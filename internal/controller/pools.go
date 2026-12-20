@@ -428,7 +428,12 @@ func (r *DingoNodeReconciler) recordPoolKeys(
 				"opcert counter %d, kes start period %d",
 				b.state.Counter, b.state.KESPeriod,
 			)
-			ps.OnDiskCounter = b.state.Counter
+			if b.state.PostQuantum {
+				ps.KeysReason = reasonPostQuantumStructural
+				ps.KeysMessage = postQuantumKeysMessage
+			} else {
+				ps.OnDiskCounter = b.state.Counter
+			}
 			if b.state.Counter >= ps.PendingInstallCounter {
 				ps.PendingInstallCounter = 0
 			}
