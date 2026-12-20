@@ -305,3 +305,46 @@ func TestAutoRotateRefusesPostQuantumKeys(t *testing.T) {
 	assert.Equal(t, "PostQuantumKeysUnsupported", cond.Reason)
 	assert.Equal(t, pqBundle(t), f.secret(t).Data)
 }
+
+// A remote signing agent serves classical KES keys only, so a post-quantum
+// opcert it cannot sign for is refused rather than rolled onto.
+func TestValidateKeysSecretPostQuantumRefusesSigningAgent(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"without kes.skey", "with kes.skey"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			data := pqBundle(t)
+			if name == "without kes.skey" {
+				delete(data, keyFileKES)
+			}
+			dn := pqNode(
+				"00112233445566778899aabbccddeeff00112233445566778899aabb",
+			)
+			dn.Spec.BlockProducer.SigningAgent = &dingov1alpha1.SigningAgentSpec{
+				Address: "agent:3002",
+			}
+			_, err := validateKeysSecret(&corev1.Secret{Data: data}, dn)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "signing agent")
+		})
+	}
+}
+
+// A post-quantum bundle reports counter 0, which is never above the counter
+// the node loaded, so reloadInPlace rolls the pod onto it rather than asking
+// the node to reload it in place.
+func TestPostQuantumBundleRollsWithReloadInPlace(t *testing.T) {
+	t.Parallel()
+	for _, loaded := range []*int64{nil, new(int64(0)), new(int64(4))} {
+		live := liveKeys{
+			exists: true, checksum: "old", static: "static",
+			pool: "pool", counter: new(int64(4)),
+		}
+		out := decideKeysRollout(
+			true, live, "new", "static", "pool", 0,
+			loaded, new(int64(4)), nil, metav1.Now().Time,
+		)
+		assert.Equal(t, "new", out.checksum)
+		assert.Nil(t, out.pending)
+	}
+}

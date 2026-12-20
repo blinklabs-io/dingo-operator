@@ -319,7 +319,11 @@ contract is:
   counter and KES period checks are not applied, the optional vote key is
   still checked, and `status.opcert.onDiskCounter` is left untouched. An
   accepted bundle reports `KeysValid=True`/`PostQuantumStructural` and rolls
-  the pod like any other; a rejected one holds the template as below. `Auto`
+  the pod like any other; a rejected one holds the template as below. Its
+  counter reads as 0, never above the loaded one, so `reloadInPlace` rolls
+  the pod instead of reloading it in place. A node with
+  `spec.blockProducer.signingAgent`, and so every pool list, refuses a
+  post-quantum bundle: the agent protocol carries a classical KES key. `Auto`
   rotation cannot issue a post-quantum opcert and reports
   `OpCertIssued=False`/`PostQuantumKeysUnsupported`; `MonitorOnly` and
   `Assisted` behave as for classical keys.

@@ -736,6 +736,16 @@ func validatePostQuantumBundle(
 	files []pqFile,
 	agent bool,
 ) (*keyState, error) {
+	if agent {
+		// The agent protocol carries a 32-byte classical KES verification
+		// key, so no agent can serve the hot key a post-quantum opcert
+		// certifies, and rolling onto the bundle would stop the node signing.
+		return nil, errors.New(
+			"the keys Secret holds post-quantum keys, which a remote " +
+				"signing agent cannot serve; remove " +
+				"spec.blockProducer.signingAgent to use them",
+		)
+	}
 	for _, f := range files {
 		if err := checkPQEnvelope(f); err != nil {
 			return nil, err
@@ -750,10 +760,7 @@ func validatePostQuantumBundle(
 			return nil, err
 		}
 	}
-	return &keyState{
-		PostQuantum:  true,
-		UnusedKESKey: agent && len(secret.Data[keyFileKES]) > 0,
-	}, nil
+	return &keyState{PostQuantum: true}, nil
 }
 
 func checkPQEnvelope(f pqFile) error {
