@@ -466,6 +466,21 @@ func validateRelayPort(dn *dingov1alpha1.DingoNode) error {
 	if port < 0 || port > 65535 {
 		return errors.New("relayService.port must be between 1 and 65535")
 	}
+	if dn.Spec.HostNetwork {
+		if dn.Spec.Role == dingov1alpha1.RoleBlockProducer {
+			return errors.New(
+				"spec.hostNetwork is not supported for a blockProducer: " +
+					"NetworkPolicy is undefined for host-network pods",
+			)
+		}
+		if hp := dn.Spec.RelayService.HostPort; hp != 0 && hp != RelayPort(dn) {
+			return fmt.Errorf(
+				"relayService.hostPort %d must equal relayService.port %d "+
+					"when spec.hostNetwork is set",
+				hp, RelayPort(dn),
+			)
+		}
+	}
 	for _, fixed := range []struct {
 		name string
 		port int32
