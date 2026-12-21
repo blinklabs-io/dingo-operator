@@ -16,6 +16,7 @@ package controller
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -69,6 +70,26 @@ const (
 	vrfEnvelopeTypePrefix = "VrfSigningKey"
 )
 
+// Envelope "type" prefixes of Dingo's experimental post-quantum keys. Each
+// extends its classical prefix, so a post-quantum prefix is tested first.
+const (
+	pqKESEnvelopeTypePrefix    = "KesSigningKeyPQ"
+	pqVRFEnvelopeTypePrefix    = "VrfSigningKeyPQ"
+	pqOpCertEnvelopeTypePrefix = "NodeOperationalCertificatePQ"
+	opCertEnvelopeTypePrefix   = "NodeOperationalCertificate"
+)
+
+// reasonPostQuantumStructural is the KeysValid reason for a post-quantum
+// bundle. It is True because the files are well formed and the pod rolls onto
+// them, but the operator has no post-quantum parser, so length, KES binding,
+// pool ID, counter and period checks were not applied.
+const reasonPostQuantumStructural = "PostQuantumStructural"
+
+// postQuantumKeysMessage is the KeysValid message for a post-quantum bundle.
+const postQuantumKeysMessage = "post-quantum keys: checked structurally only " +
+	"(envelope types and CBOR well-formedness); length, KES binding, pool " +
+	"ID and opcert counter were not verified"
+
 // poolIDSize is the width of a pool ID: blake2b-224 of the cold verification
 // key.
 const poolIDSize = 28
@@ -85,6 +106,10 @@ type keyState struct {
 	// kes.skey in its keys Secret anyway. It is not validated, staged or
 	// passed to Dingo.
 	UnusedKESKey bool
+	// PostQuantum is set for a bundle of post-quantum key files. Such a bundle
+	// is checked structurally only, so Counter and KESPeriod are zero and say
+	// nothing about the certificate.
+	PostQuantum bool
 }
 
 // onChainCounterMaxAge bounds how old an observation of the on-chain opcert
@@ -193,6 +218,11 @@ func validateBundle(
 		return nil, fmt.Errorf(
 			"keys secret is missing %s", strings.Join(missing, ", "),
 		)
+	}
+
+	files := bundleFiles(secret.Data, certData, certFile, agent)
+	if isPostQuantumBundle(files) {
+		return validatePostQuantumBundle(secret, files, agent)
 	}
 
 	// A truncated or wrong-kind signing key is worth catching here rather than
@@ -647,4 +677,179 @@ func certField(v uint64, field string) (int64, error) {
 		return 0, fmt.Errorf("opcert %s %d is out of range", field, v)
 	}
 	return int64(v), nil
+}
+
+// pqFile is one file of a key bundle and the envelope prefixes that make it a
+// post-quantum or a classical file of its kind.
+type pqFile struct {
+	name, data, pqPrefix, classicalPrefix string
+}
+
+func bundleFiles(
+	data map[string][]byte,
+	certData []byte,
+	certFile string,
+	agent bool,
+) []pqFile {
+	files := []pqFile{{
+		keyFileVRF, string(data[keyFileVRF]),
+		pqVRFEnvelopeTypePrefix, vrfEnvelopeTypePrefix,
+	}, {
+		certFile, string(certData),
+		pqOpCertEnvelopeTypePrefix, opCertEnvelopeTypePrefix,
+	}}
+	if !agent {
+		files = append(files, pqFile{
+			keyFileKES, string(data[keyFileKES]),
+			pqKESEnvelopeTypePrefix, kesEnvelopeTypePrefix,
+		})
+	}
+	return files
+}
+
+// envelopeTypeOf returns the envelope type of data, or "" when data is not a
+// JSON envelope.
+func envelopeTypeOf(data string) string {
+	var env keyEnvelope
+	if json.Unmarshal([]byte(data), &env) != nil {
+		return ""
+	}
+	return env.Type
+}
+
+// isPostQuantumBundle reports whether any file carries a post-quantum
+// envelope type. The bundle is then judged as post-quantum as a whole, so a
+// classical or unparseable file is an error rather than a reason to fall back
+// to the classical checks.
+func isPostQuantumBundle(files []pqFile) bool {
+	return slices.ContainsFunc(files, func(f pqFile) bool {
+		return strings.HasPrefix(envelopeTypeOf(f.data), f.pqPrefix)
+	})
+}
+
+// validatePostQuantumBundle checks that every file of a post-quantum bundle is
+// a well-formed envelope of its kind. It does not parse the key material: the
+// operator links no post-quantum cryptography, so the length, KES-binding,
+// pool-ID and opcert-counter checks do not apply and the opcert counter and
+// start period are not reported.
+func validatePostQuantumBundle(
+	secret *corev1.Secret,
+	files []pqFile,
+	agent bool,
+) (*keyState, error) {
+	if agent {
+		// The agent protocol carries a 32-byte classical KES verification
+		// key, so no agent can serve the hot key a post-quantum opcert
+		// certifies, and rolling onto the bundle would stop the node signing.
+		// A pool list requires a signing agent, so the message must not
+		// suggest removing it.
+		return nil, errors.New(
+			"the keys Secret holds post-quantum keys, which are not " +
+				"supported with a signing agent or in a pool list: the " +
+				"agent protocol carries only a classical KES key",
+		)
+	}
+	for _, f := range files {
+		if err := checkPQEnvelope(f); err != nil {
+			return nil, err
+		}
+	}
+	voteData, voteFile, err := voteKeyFile(secret.Data)
+	if err != nil {
+		return nil, err
+	}
+	if voteData != nil {
+		if err := checkVoteKey(voteData, voteFile); err != nil {
+			return nil, err
+		}
+	}
+	return &keyState{PostQuantum: true}, nil
+}
+
+func checkPQEnvelope(f pqFile) error {
+	var env keyEnvelope
+	if err := json.Unmarshal([]byte(f.data), &env); err != nil {
+		return fmt.Errorf("parse %s envelope: %w", f.name, err)
+	}
+	if !strings.HasPrefix(env.Type, f.pqPrefix) {
+		if strings.HasPrefix(env.Type, f.classicalPrefix) {
+			return fmt.Errorf(
+				"%s has classical envelope type %q but the bundle holds "+
+					"post-quantum keys; a bundle mixes post-quantum and "+
+					"classical keys",
+				f.name, env.Type,
+			)
+		}
+		return fmt.Errorf(
+			"%s has envelope type %q, expected a %s key",
+			f.name, env.Type, f.pqPrefix,
+		)
+	}
+	payload, err := hex.DecodeString(env.CborHex)
+	if err != nil {
+		return fmt.Errorf("decode %s cborHex: %w", f.name, err)
+	}
+	if len(payload) == 0 {
+		return fmt.Errorf("%s holds no key material", f.name)
+	}
+	var item cbor.RawMessage
+	n, err := cbor.Decode(payload, &item)
+	if err != nil {
+		return fmt.Errorf("decode %s cbor: %w", f.name, err)
+	}
+	if n != len(payload) {
+		return fmt.Errorf(
+			"decode %s cbor: %d trailing bytes", f.name, len(payload)-n,
+		)
+	}
+	return nil
+}
+
+// postQuantumKeyIdentity names the forger of a post-quantum bundle by a digest
+// of its VRF signing key, or returns "" when the Secret is not a post-quantum
+// bundle or holds no readable VRF key. The operator cannot parse a
+// post-quantum opcert for a cold key, so poolId and the Secret name are all
+// else that tell two nodes apart, and both are free to differ across copies of
+// the same keys. The VRF key is stable across KES evolution and opcert
+// renewal, and unlike the opcert it is never public. Only the digest leaves
+// this function.
+func postQuantumKeyIdentity(data map[string][]byte) string {
+	cert, certFile, err := opCertFile(data)
+	if err != nil || cert == nil {
+		return ""
+	}
+	files := bundleFiles(data, cert, certFile, false)
+	if !isPostQuantumBundle(files) {
+		return ""
+	}
+	var env keyEnvelope
+	if json.Unmarshal(data[keyFileVRF], &env) != nil ||
+		!strings.HasPrefix(env.Type, pqVRFEnvelopeTypePrefix) {
+		return ""
+	}
+	payload, err := hex.DecodeString(env.CborHex)
+	if err != nil || len(payload) == 0 {
+		return ""
+	}
+	h := sha256.New()
+	h.Write([]byte("dingo-operator pq key identity\x00"))
+	h.Write(payload)
+	sum := h.Sum(nil)
+	return "pq-" + hex.EncodeToString(sum[:poolIDSize])
+}
+
+// holdsPostQuantumKESKey reports whether a post-quantum bundle holds the KES
+// signing key beside its opcert, which a forger signs with. It checks the
+// envelope only: the operator cannot bind that key to the opcert.
+func holdsPostQuantumKESKey(data map[string][]byte) bool {
+	cert, certFile, err := opCertFile(data)
+	if err != nil || cert == nil {
+		return false
+	}
+	for _, f := range bundleFiles(data, cert, certFile, false) {
+		if f.name == keyFileKES {
+			return checkPQEnvelope(f) == nil
+		}
+	}
+	return false
 }

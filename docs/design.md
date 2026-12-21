@@ -307,6 +307,34 @@ contract is:
   - The KES length check must precede the derivation: gouroboros
     `kes.PublicKey` slices the key at fixed depth-6 offsets with no bounds
     check and panics on a short key.
+- Post-quantum bundles: a bundle in which any file carries Dingo's
+  experimental post-quantum envelope type (`KesSigningKeyPQ_*`,
+  `VrfSigningKeyPQ_*`, `NodeOperationalCertificatePQ_*`) is judged as
+  post-quantum as a whole. Every required file must be a JSON envelope of the
+  post-quantum type for its kind whose `cborHex` is non-empty hex holding
+  exactly one well-formed CBOR item (the payload is a structure, not the
+  classical byte string); a classical, misfiled, malformed or empty file is
+  rejected, so a mixed bundle is refused. The operator links no post-quantum
+  cryptography, so the key lengths, KES binding, pool ID, opcert signature,
+  counter and KES period checks are not applied, the optional vote key is
+  still checked, and `status.opcert.onDiskCounter` is left untouched. An
+  accepted bundle reports `KeysValid=True`/`PostQuantumStructural` and rolls
+  the pod like any other; a rejected one holds the template as below. Its
+  counter reads as 0, never above the loaded one, so `reloadInPlace` rolls
+  the pod instead of reloading it in place. A node with
+  `spec.blockProducer.signingAgent`, and so every pool list, refuses a
+  post-quantum bundle (post-quantum keys are not supported with a signing
+  agent or in a pool list): the agent protocol carries a classical KES key.
+  `Auto` rotation cannot issue a post-quantum opcert and reports
+  `OpCertIssued=False`/`PostQuantumKeysUnsupported`; `MonitorOnly` and
+  `Assisted` behave as for classical keys, except that `MonitorOnly` keeps the
+  `PostQuantumStructural` reason while reporting that a replacement was
+  observed without delivery.
+  - The operator cannot read a pool ID from a post-quantum opcert, so the
+    forger fence identifies the bundle by a SHA-256 digest of its VRF signing
+    key (`pq-` followed by hex), recorded as the pod's keys pool. Two
+    DingoNodes staging the same post-quantum VRF key are one forger whatever
+    their Secret names or `poolId`, including before either pod exists.
 - With `spec.blockProducer.signingAgent` a remote Bursa KES agent signs
   block headers. `kes.skey` is then not required; its envelope and its
   binding to the opcert are not checked, and one left in the Secret is never

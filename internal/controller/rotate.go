@@ -183,7 +183,10 @@ func (r *DingoNodeReconciler) autoRotate(
 		// Only a scrape that carried KES data sets RotationDue False; any
 		// other reconcile leaves status.kes as an earlier one had it, and
 		// a new opcert starts at that period.
-		if !meta.IsStatusConditionFalse(dn.Status.Conditions, condRotationDue) ||
+		if !meta.IsStatusConditionFalse(
+			dn.Status.Conditions,
+			condRotationDue,
+		) ||
 			!r.agentKeyless(ctx, dn, t) {
 			return
 		}
@@ -567,6 +570,15 @@ func (r *DingoNodeReconciler) rotateKey(
 	if err != nil {
 		return refused("KeysSecretInvalid", err.Error())
 	}
+	if isPostQuantumBundle(bundleFiles(
+		secret.Data, certData, certFile, bp.SigningAgent != nil,
+	)) {
+		return refused(
+			"PostQuantumKeysUnsupported",
+			"the keys Secret holds post-quantum keys, which the operator "+
+				"cannot issue an opcert for; rotate them manually",
+		)
+	}
 	staged, _, err := opcert.Parse(certData)
 	if err != nil {
 		return refused("KeysSecretInvalid", err.Error())
@@ -754,7 +766,12 @@ func signOpCert(
 	if !errors.Is(attErr, coldsigner.ErrAttestationRefused) {
 		return res, attErr
 	}
-	res, err := issuer.SignOpCertFromChain(ctx, kesVkey, chainCounter, kesPeriod)
+	res, err := issuer.SignOpCertFromChain(
+		ctx,
+		kesVkey,
+		chainCounter,
+		kesPeriod,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("%w; without it: %w", attErr, err)
 	}
