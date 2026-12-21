@@ -137,7 +137,7 @@ fi
 const preparePostQuantumKeysScript = `set -eu
 source_dir="${DINGO_KEYS_SOURCE:-/var/run/dingo-keys-source}"
 destination_dir="${DINGO_KEYS_DESTINATION:-/keys}"
-pq_kes_dir="${DINGO_PQ_KES_DIR:-/data/.pq-kes}"
+pq_kes_dir="${DINGO_PQ_KES_DIR:-` + pqKESDir + `}"
 umask 077
 cp "${source_dir}/vrf.skey" "${destination_dir}/vrf.skey"
 # The operational certificate is opcert.cert or, as in the dingo Helm chart,
@@ -152,18 +152,23 @@ chmod 0600 \
   "${destination_dir}/opcert.cert"
 mkdir -p "${pq_kes_dir}"
 chmod 0700 "${pq_kes_dir}"
-want="$(sha256sum "${source_dir}/kes.skey" | cut -d' ' -f1)"
+hash_out="$(sha256sum "${source_dir}/kes.skey")"
+want="${hash_out%% *}"
+[ -n "${want}" ]
 if [ ! -s "${pq_kes_dir}/kes.skey" ] ||
   [ ! -s "${pq_kes_dir}/.source-sha256" ] ||
   [ "$(cat "${pq_kes_dir}/.source-sha256")" != "${want}" ]; then
   rm -f "${pq_kes_dir}/.kes.skey.new" "${pq_kes_dir}/.source-sha256.new"
   cp "${source_dir}/kes.skey" "${pq_kes_dir}/.kes.skey.new"
   chmod 0600 "${pq_kes_dir}/.kes.skey.new"
-  printf '%s\n' "${want}" > "${pq_kes_dir}/.source-sha256.new"
+  copied_out="$(sha256sum "${pq_kes_dir}/.kes.skey.new")"
+  copied="${copied_out%% *}"
+  [ -n "${copied}" ]
+  printf '%s\n' "${copied}" > "${pq_kes_dir}/.source-sha256.new"
   chmod 0600 "${pq_kes_dir}/.source-sha256.new"
   mv -f "${pq_kes_dir}/.kes.skey.new" "${pq_kes_dir}/kes.skey"
-  mv -f "${pq_kes_dir}/.source-sha256.new" "${pq_kes_dir}/.source-sha256"
   rm -f "${pq_kes_dir}/kes.skey.evolved" "${pq_kes_dir}"/.kes-evolved-*
+  mv -f "${pq_kes_dir}/.source-sha256.new" "${pq_kes_dir}/.source-sha256"
 else
   chmod 0600 "${pq_kes_dir}/kes.skey"
 fi

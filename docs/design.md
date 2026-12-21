@@ -327,10 +327,15 @@ contract is:
   `/data/.pq-kes/kes.skey`, keeping `vrf.skey`, `opcert.cert`, and any
   `vote.skey` on the read-only `/keys` volume. Subsequent pod starts leave the
   evolved `/data/.pq-kes/kes.skey` intact while the Secret's `kes.skey` SHA-256
-  matches `.source-sha256`, and replace it when a rotation updates the Secret.
-  Post-quantum bundles always roll the pod rather than reloading in place, so
-  `reloadInPlace` emits no `CARDANO_SHELLEY_KEY_WATCH_INTERVAL`, staging
-  sidecar, or keys approval ConfigMap. A node with
+  matches `.source-sha256`, and replace it when a rotation updates the Secret
+  (removing stale evolution files before committing the new `.source-sha256`).
+  Because classical templates do not mount `/data` into
+  `prepare-block-producer-keys`, `/data/.pq-kes` survives on the data volume if
+  a producer moves back to classical keys and should be removed manually when
+  retiring or cloning the claim. Post-quantum bundles always roll the pod
+  rather than reloading in place, so `reloadInPlace` emits no
+  `CARDANO_SHELLEY_KEY_WATCH_INTERVAL`, staging sidecar, or keys approval
+  ConfigMap. A node with
   `spec.blockProducer.signingAgent`, and so every pool list, refuses a
   post-quantum bundle (post-quantum keys are not supported with a signing
   agent or in a pool list): the agent protocol carries a classical KES key.

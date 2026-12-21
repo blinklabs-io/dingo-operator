@@ -113,7 +113,10 @@ func TestPostQuantumKeysTemplate(t *testing.T) {
 	classicalInit := findInitContainer(classicalPod, keysInitName)
 	require.NotNil(t, classicalInit)
 	assert.Equal(t, prepareBlockProducerKeysScript, classicalInit.Command[2])
-	assert.Nil(t, findVolumeMount(classicalInit.VolumeMounts, DefaultDataVolumeName))
+	assert.Nil(
+		t,
+		findVolumeMount(classicalInit.VolumeMounts, DefaultDataVolumeName),
+	)
 }
 
 // preparePostQuantumKeysScript seeds kes.skey onto the persistent directory on
@@ -192,7 +195,10 @@ func TestPreparePostQuantumKeysScript(t *testing.T) {
 
 	// Simulate Dingo evolving kes.skey in place, then restarting the pod with
 	// the same Secret: the evolved key must survive intact.
-	require.NoError(t, os.WriteFile(kesPath, []byte("kes-period-2-evolved"), 0o600))
+	require.NoError(
+		t,
+		os.WriteFile(kesPath, []byte("kes-period-2-evolved"), 0o600),
+	)
 	run()
 	got, err = os.ReadFile(kesPath)
 	require.NoError(t, err)
@@ -202,11 +208,19 @@ func TestPreparePostQuantumKeysScript(t *testing.T) {
 	// new seed must replace the old evolved file and clear stale artifacts.
 	require.NoError(
 		t,
-		os.WriteFile(filepath.Join(pqDir, "kes.skey.evolved"), []byte("old"), 0o600),
+		os.WriteFile(
+			filepath.Join(pqDir, "kes.skey.evolved"),
+			[]byte("old"),
+			0o600,
+		),
 	)
 	require.NoError(
 		t,
-		os.WriteFile(filepath.Join(pqDir, ".kes-evolved-123"), []byte("tmp"), 0o600),
+		os.WriteFile(
+			filepath.Join(pqDir, ".kes-evolved-123"),
+			[]byte("tmp"),
+			0o600,
+		),
 	)
 	writeSrc(map[string]string{
 		"kes.skey":    "kes-rotated-period-0",
@@ -230,4 +244,45 @@ func TestPreparePostQuantumKeysScript(t *testing.T) {
 	got, err = os.ReadFile(kesPath)
 	require.NoError(t, err)
 	assert.Equal(t, "kes-rotated-period-0", string(got))
+}
+
+// A failing sha256sum must abort preparePostQuantumKeysScript instead of
+// storing an empty digest in .source-sha256.
+func TestPreparePostQuantumKeysScriptFailsOnHashError(t *testing.T) {
+	t.Parallel()
+	src := t.TempDir()
+	dst := t.TempDir()
+	pqDir := filepath.Join(t.TempDir(), ".pq-kes")
+	fakeBin := t.TempDir()
+
+	for name, body := range map[string]string{
+		"vrf.skey":    "vrf",
+		"kes.skey":    "kes",
+		"opcert.cert": "cert",
+	} {
+		require.NoError(
+			t,
+			os.WriteFile(filepath.Join(src, name), []byte(body), 0o600),
+		)
+	}
+	require.NoError(
+		t,
+		os.WriteFile(
+			filepath.Join(fakeBin, "sha256sum"),
+			[]byte("#!/bin/sh\nexit 1\n"),
+			0o700,
+		),
+	)
+
+	cmd := exec.Command("/bin/sh", "-c", preparePostQuantumKeysScript)
+	cmd.Env = append(
+		os.Environ(),
+		"PATH="+fakeBin+":"+os.Getenv("PATH"),
+		"DINGO_KEYS_SOURCE="+src,
+		"DINGO_KEYS_DESTINATION="+dst,
+		"DINGO_PQ_KES_DIR="+pqDir,
+	)
+	err := cmd.Run()
+	require.Error(t, err)
+	assert.NoFileExists(t, filepath.Join(pqDir, ".source-sha256"))
 }

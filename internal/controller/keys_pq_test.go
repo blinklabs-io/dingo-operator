@@ -537,7 +537,11 @@ func TestBlockProducerPostQuantumStagesWritableKESKey(t *testing.T) {
 		Name:      resources.KeysApprovalConfigMapName(dn),
 		Namespace: ns,
 	}, approval)
-	assert.True(t, apierrors.IsNotFound(err), "stale approval ConfigMap must be deleted")
+	assert.True(
+		t,
+		apierrors.IsNotFound(err),
+		"stale approval ConfigMap must be deleted",
+	)
 }
 
 // A MonitorOnly block producer whose StatefulSet was created before its keys
@@ -581,7 +585,11 @@ func TestBlockProducerMonitorOnlyInitializesUnstampedTemplate(t *testing.T) {
 
 	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(dn), sts))
 	stampedChecksum := sts.Spec.Template.Annotations[resources.KeysChecksumAnnotation]
-	assert.NotEmpty(t, stampedChecksum, "unstamped MonitorOnly StatefulSet must be initialized")
+	assert.NotEmpty(
+		t,
+		stampedChecksum,
+		"unstamped MonitorOnly StatefulSet must be initialized",
+	)
 	kesEnv, ok := templateEnv(sts.Spec.Template, resources.KESKeyEnv)
 	require.True(t, ok)
 	assert.Equal(t, "/data/.pq-kes/kes.skey", kesEnv)
