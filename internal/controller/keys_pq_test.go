@@ -20,6 +20,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"testing"
+	"time"
 
 	dingov1alpha1 "github.com/blinklabs-io/dingo-operator/api/v1alpha1"
 	"github.com/blinklabs-io/dingo-operator/internal/test/devnet"
@@ -29,7 +30,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 const (
@@ -326,25 +331,146 @@ func TestValidateKeysSecretPostQuantumRefusesSigningAgent(t *testing.T) {
 			_, err := validateKeysSecret(&corev1.Secret{Data: data}, dn)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "signing agent")
+			// A pool list requires a signing agent, so the message must not
+			// tell the user to remove one.
+			assert.Contains(t, err.Error(), "pool list")
+			assert.NotContains(t, err.Error(), "remove")
 		})
 	}
 }
 
-// A post-quantum bundle reports counter 0, which is never above the counter
-// the node loaded, so reloadInPlace rolls the pod onto it rather than asking
-// the node to reload it in place.
+// A post-quantum bundle reports a counter that is never above the counter the
+// node loaded, so reloadInPlace rolls the pod onto it rather than asking the
+// node to reload it in place.
 func TestPostQuantumBundleRollsWithReloadInPlace(t *testing.T) {
 	t.Parallel()
+	state, err := validateKeysSecret(
+		&corev1.Secret{Data: pqBundle(t)},
+		pqNode("00112233445566778899aabbccddeeff00112233445566778899aabb"),
+	)
+	require.NoError(t, err)
 	for _, loaded := range []*int64{nil, new(int64(0)), new(int64(4))} {
 		live := liveKeys{
 			exists: true, checksum: "old", static: "static",
 			pool: "pool", counter: new(int64(4)),
 		}
 		out := decideKeysRollout(
-			true, live, "new", "static", "pool", 0,
+			true, live, "new", "static", "pool", state.Counter,
 			loaded, new(int64(4)), nil, metav1.Now().Time,
 		)
 		assert.Equal(t, "new", out.checksum)
 		assert.Nil(t, out.pending)
+		assert.False(t, out.approve, "the pod must roll, not reload in place")
+	}
+}
+
+// MonitorOnly keeps the machine-readable structural-only reason for a
+// post-quantum bundle while still reporting that the replacement was not
+// delivered.
+func TestBlockProducerMonitorOnlyPostQuantumKeepsStructuralReason(
+	t *testing.T,
+) {
+	c, ctx := startEnv(t)
+	createNamespace(t, ctx, c, "pq-mon-ns")
+	secretKey := types.NamespacedName{Name: "pool-keys", Namespace: "pq-mon-ns"}
+	require.NoError(t, c.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: secretKey.Name, Namespace: secretKey.Namespace,
+		},
+		Data: pqBundle(t),
+	}))
+	dn := blockProducerNode(
+		"bp", "pq-mon-ns", secretKey.Name,
+		"00112233445566778899aabbccddeeff00112233445566778899aabb",
+	)
+	dn.Spec.BlockProducer.Rotation.Mode = dingov1alpha1.RotationModeMonitorOnly
+	require.NoError(t, c.Create(ctx, dn))
+	r := reconcilerFor(c)
+	reconcile(t, ctx, r, dn.Name, dn.Namespace)
+
+	secret := &corev1.Secret{}
+	require.NoError(t, c.Get(ctx, secretKey, secret))
+	secret.Data[keyFileKES] = pqEnvelope(t, pqKESType, []any{
+		uint64(1), []byte("kes-state-2"),
+	})
+	require.NoError(t, c.Update(ctx, secret))
+	reconcile(t, ctx, r, dn.Name, dn.Namespace)
+
+	got := &dingov1alpha1.DingoNode{}
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(dn), got))
+	cond := meta.FindStatusCondition(got.Status.Conditions, condKeysValid)
+	require.NotNil(t, cond)
+	assert.Equal(t, metav1.ConditionTrue, cond.Status)
+	assert.Equal(t, reasonPostQuantumStructural, cond.Reason)
+	assert.Contains(t, cond.Message, "structurally")
+	assert.Contains(t, cond.Message, "replacement observed without delivery")
+}
+
+func pqSecret(
+	t *testing.T,
+	name, ns string,
+	data map[string][]byte,
+) *corev1.Secret {
+	t.Helper()
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+		Data:       data,
+	}
+}
+
+// Two nodes with different Secret names and declared pool IDs that stage the
+// same post-quantum key material are one forger: the operator cannot derive a
+// pool ID from a post-quantum opcert, so the key material names the pool.
+func TestForgerHeldPostQuantumSharedKeyMaterial(t *testing.T) {
+	t.Parallel()
+	otherVRF := withKey(pqBundle(t), keyFileVRF, pqEnvelope(
+		t, pqVRFType, []byte("another-vrf-seed"),
+	))
+	tests := []struct {
+		name string
+		data map[string][]byte
+		held bool
+	}{
+		{
+			name: "same bundle under another Secret",
+			data: pqBundle(t),
+			held: true,
+		},
+		{name: "different key material", data: otherVRF, held: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			first := forgerNode(
+				"bp-1",
+				"ns-a",
+				conflictPoolID,
+				"keys-a",
+				time.Hour,
+			)
+			second := forgerNode("bp-2", "ns-a", otherPoolID, "keys-b", 0)
+			scheme := runtime.NewScheme()
+			require.NoError(t, clientgoscheme.AddToScheme(scheme))
+			require.NoError(t, dingov1alpha1.AddToScheme(scheme))
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+				first, second,
+				pqSecret(t, "keys-a", "ns-a", pqBundle(t)),
+				pqSecret(t, "keys-b", "ns-a", tt.data),
+			).Build()
+			r := reconcilerFor(c)
+
+			// No StatefulSet or pod exists for either node yet: the
+			// identity alone must fence the second.
+			err := r.forgerHeld(
+				ctx, second, []dingov1alpha1.DingoNode{*first, *second},
+			)
+			if tt.held {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "bp-1")
+				return
+			}
+			assert.NoError(t, err)
+		})
 	}
 }

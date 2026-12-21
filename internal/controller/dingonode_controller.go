@@ -809,7 +809,8 @@ func (r *DingoNodeReconciler) reconcileResources(
 				}
 			} else {
 				// validateKeysSecret bound the opcert to poolId, so either
-				// names the pool these keys forge for.
+				// names the pool these keys forge for. A post-quantum bundle
+				// has no parseable opcert and names its key material instead.
 				pool := opCertPoolID(secret.Data)
 				if pool == "" {
 					pool = normalizedPoolID(bp.PoolID)
@@ -898,7 +899,9 @@ func (r *DingoNodeReconciler) reconcileResources(
 					msg += "; " + unusedKESKeyMessage
 				}
 				if monitorOnly && live.exists && live.checksum != full {
-					reason = "OpCertObserved"
+					if !state.PostQuantum {
+						reason = "OpCertObserved"
+					}
 					msg += "; replacement observed without delivery in MonitorOnly mode"
 				}
 				meta.SetStatusCondition(

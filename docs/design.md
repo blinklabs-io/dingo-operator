@@ -323,10 +323,18 @@ contract is:
   counter reads as 0, never above the loaded one, so `reloadInPlace` rolls
   the pod instead of reloading it in place. A node with
   `spec.blockProducer.signingAgent`, and so every pool list, refuses a
-  post-quantum bundle: the agent protocol carries a classical KES key. `Auto`
-  rotation cannot issue a post-quantum opcert and reports
+  post-quantum bundle (post-quantum keys are not supported with a signing
+  agent or in a pool list): the agent protocol carries a classical KES key.
+  `Auto` rotation cannot issue a post-quantum opcert and reports
   `OpCertIssued=False`/`PostQuantumKeysUnsupported`; `MonitorOnly` and
-  `Assisted` behave as for classical keys.
+  `Assisted` behave as for classical keys, except that `MonitorOnly` keeps the
+  `PostQuantumStructural` reason while reporting that a replacement was
+  observed without delivery.
+  - The operator cannot read a pool ID from a post-quantum opcert, so the
+    forger fence identifies the bundle by a SHA-256 digest of its VRF signing
+    key (`pq-` followed by hex), recorded as the pod's keys pool. Two
+    DingoNodes staging the same post-quantum VRF key are one forger whatever
+    their Secret names or `poolId`, including before either pod exists.
 - With `spec.blockProducer.signingAgent` a remote Bursa KES agent signs
   block headers. `kes.skey` is then not required; its envelope and its
   binding to the opcert are not checked, and one left in the Secret is never

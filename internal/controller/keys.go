@@ -16,6 +16,7 @@ package controller
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -740,10 +741,12 @@ func validatePostQuantumBundle(
 		// The agent protocol carries a 32-byte classical KES verification
 		// key, so no agent can serve the hot key a post-quantum opcert
 		// certifies, and rolling onto the bundle would stop the node signing.
+		// A pool list requires a signing agent, so the message must not
+		// suggest removing it.
 		return nil, errors.New(
-			"the keys Secret holds post-quantum keys, which a remote " +
-				"signing agent cannot serve; remove " +
-				"spec.blockProducer.signingAgent to use them",
+			"the keys Secret holds post-quantum keys, which are not " +
+				"supported with a signing agent or in a pool list: the " +
+				"agent protocol carries only a classical KES key",
 		)
 	}
 	for _, f := range files {
@@ -800,4 +803,53 @@ func checkPQEnvelope(f pqFile) error {
 		)
 	}
 	return nil
+}
+
+// postQuantumKeyIdentity names the forger of a post-quantum bundle by a digest
+// of its VRF signing key, or returns "" when the Secret is not a post-quantum
+// bundle or holds no readable VRF key. The operator cannot parse a
+// post-quantum opcert for a cold key, so poolId and the Secret name are all
+// else that tell two nodes apart, and both are free to differ across copies of
+// the same keys. The VRF key is stable across KES evolution and opcert
+// renewal, and unlike the opcert it is never public. Only the digest leaves
+// this function.
+func postQuantumKeyIdentity(data map[string][]byte) string {
+	cert, certFile, err := opCertFile(data)
+	if err != nil || cert == nil {
+		return ""
+	}
+	files := bundleFiles(data, cert, certFile, false)
+	if !isPostQuantumBundle(files) {
+		return ""
+	}
+	var env keyEnvelope
+	if json.Unmarshal(data[keyFileVRF], &env) != nil ||
+		!strings.HasPrefix(env.Type, pqVRFEnvelopeTypePrefix) {
+		return ""
+	}
+	payload, err := hex.DecodeString(env.CborHex)
+	if err != nil || len(payload) == 0 {
+		return ""
+	}
+	h := sha256.New()
+	h.Write([]byte("dingo-operator pq key identity\x00"))
+	h.Write(payload)
+	sum := h.Sum(nil)
+	return "pq-" + hex.EncodeToString(sum[:poolIDSize])
+}
+
+// holdsPostQuantumKESKey reports whether a post-quantum bundle holds the KES
+// signing key beside its opcert, which a forger signs with. It checks the
+// envelope only: the operator cannot bind that key to the opcert.
+func holdsPostQuantumKESKey(data map[string][]byte) bool {
+	cert, certFile, err := opCertFile(data)
+	if err != nil || cert == nil {
+		return false
+	}
+	for _, f := range bundleFiles(data, cert, certFile, false) {
+		if f.name == keyFileKES {
+			return checkPQEnvelope(f) == nil
+		}
+	}
+	return false
 }

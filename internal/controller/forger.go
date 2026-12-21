@@ -192,7 +192,10 @@ func holdsKESKey(data map[string][]byte) bool {
 		return false
 	}
 	oc, coldVkey, err := opcert.Parse(cert)
-	if err != nil || ledger.VerifyOpCertSignature(oc, coldVkey) != nil {
+	if err != nil {
+		return holdsPostQuantumKESKey(data)
+	}
+	if ledger.VerifyOpCertSignature(oc, coldVkey) != nil {
 		return false
 	}
 	kesRaw, err := checkKeyEnvelope(
@@ -202,7 +205,9 @@ func holdsKESKey(data map[string][]byte) bool {
 }
 
 // opCertPoolID returns the pool of the opcert in a keys Secret's data, or ""
-// when there is no parseable opcert.
+// when there is no parseable opcert. A post-quantum bundle has no opcert the
+// operator can parse, so it returns the bundle's key identity instead; see
+// postQuantumKeyIdentity.
 func opCertPoolID(data map[string][]byte) string {
 	cert, _, err := opCertFile(data)
 	if err != nil || cert == nil {
@@ -210,7 +215,7 @@ func opCertPoolID(data map[string][]byte) string {
 	}
 	_, coldVkey, err := opcert.Parse(cert)
 	if err != nil {
-		return ""
+		return postQuantumKeyIdentity(data)
 	}
 	return common.Blake2b224Hash(coldVkey).String()
 }
