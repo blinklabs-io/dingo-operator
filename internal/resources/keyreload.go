@@ -111,9 +111,12 @@ func ReloadsKeysInPlace(dn *dingov1alpha1.DingoNode) bool {
 // in place.
 //
 // A pool-list node always does: a new opcert in one pool's Secret must not
-// roll the pod that forges for the others.
+// roll the pod that forges for the others. Post-quantum bundles always roll
+// the pod because kes.skey evolves on the data volume and has no parseable
+// counter to confirm an in-place reload against.
 func reloadsKeysInPlace(dn *dingov1alpha1.DingoNode, opts RenderOptions) bool {
 	return mountsBlockProducerKeys(dn, opts) &&
+		!opts.PostQuantumKeys &&
 		(ReloadsKeysInPlace(dn) || UsesPoolList(dn))
 }
 

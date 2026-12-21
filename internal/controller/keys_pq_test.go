@@ -23,11 +23,14 @@ import (
 	"time"
 
 	dingov1alpha1 "github.com/blinklabs-io/dingo-operator/api/v1alpha1"
+	"github.com/blinklabs-io/dingo-operator/internal/resources"
 	"github.com/blinklabs-io/dingo-operator/internal/test/devnet"
 	"github.com/blinklabs-io/gouroboros/cbor"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -473,4 +476,143 @@ func TestForgerHeldPostQuantumSharedKeyMaterial(t *testing.T) {
 			assert.NoError(t, err)
 		})
 	}
+}
+
+// A post-quantum block producer stages kes.skey on its persistent data volume
+// and disables in-place key reload (including removing any stale approval
+// ConfigMap) even when reloadInPlace is set.
+func TestBlockProducerPostQuantumStagesWritableKESKey(t *testing.T) {
+	c, ctx := startEnv(t)
+	ns := "pq-writable-ns"
+	createNamespace(t, ctx, c, ns)
+
+	require.NoError(t, c.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "pool-keys", Namespace: ns},
+		Data:       pqBundle(t),
+	}))
+	dn := blockProducerNode(
+		"bp",
+		ns,
+		"pool-keys",
+		"00112233445566778899aabbccddeeff00112233445566778899aabb",
+	)
+	dn.Spec.BlockProducer.Rotation.Mode = dingov1alpha1.RotationModeAssisted
+	dn.Spec.BlockProducer.Rotation.ReloadInPlace = true
+	require.NoError(t, c.Create(ctx, dn))
+
+	// Pre-create a stale approval ConfigMap to confirm the controller deletes
+	// it once it sees a post-quantum bundle.
+	staleApproval := resources.BuildKeysApprovalConfigMap(dn, "stale")
+	require.NoError(t, c.Create(ctx, staleApproval))
+
+	reconcile(t, ctx, reconcilerFor(c), "bp", ns)
+
+	tpl := podTemplate(t, ctx, c, "bp", ns)
+	kesEnv, ok := templateEnv(tpl, resources.KESKeyEnv)
+	require.True(t, ok)
+	assert.Equal(t, "/data/.pq-kes/kes.skey", kesEnv)
+	_, hasWatch := templateEnv(tpl, resources.KeyWatchIntervalEnv)
+	assert.False(t, hasWatch)
+	assert.Len(t, tpl.Spec.Containers, 1, "no keys sync sidecar for PQ")
+
+	var keysInit *corev1.Container
+	for i := range tpl.Spec.InitContainers {
+		if tpl.Spec.InitContainers[i].Name == "prepare-block-producer-keys" {
+			keysInit = &tpl.Spec.InitContainers[i]
+			break
+		}
+	}
+	require.NotNil(t, keysInit)
+	var hasDataMount bool
+	for _, m := range keysInit.VolumeMounts {
+		if m.MountPath == "/data" && !m.ReadOnly {
+			hasDataMount = true
+			break
+		}
+	}
+	assert.True(t, hasDataMount, "prepare-block-producer-keys must mount /data")
+
+	approval := &corev1.ConfigMap{}
+	err := c.Get(ctx, types.NamespacedName{
+		Name:      resources.KeysApprovalConfigMapName(dn),
+		Namespace: ns,
+	}, approval)
+	assert.True(t, apierrors.IsNotFound(err), "stale approval ConfigMap must be deleted")
+}
+
+// A MonitorOnly block producer whose StatefulSet was created before its keys
+// validated (leaving no keys-checksum annotation) initializes its template
+// once the bundle validates, and still holds subsequent replacements.
+func TestBlockProducerMonitorOnlyInitializesUnstampedTemplate(t *testing.T) {
+	c, ctx := startEnv(t)
+	ns := "pq-mon-init-ns"
+	createNamespace(t, ctx, c, ns)
+
+	secretKey := types.NamespacedName{Name: "pool-keys", Namespace: ns}
+	dn := blockProducerNode(
+		"bp",
+		ns,
+		secretKey.Name,
+		"00112233445566778899aabbccddeeff00112233445566778899aabb",
+	)
+	dn.Spec.BlockProducer.Rotation.Mode = dingov1alpha1.RotationModeMonitorOnly
+	require.NoError(t, c.Create(ctx, dn))
+
+	// First reconcile with the Secret absent creates an owned StatefulSet with
+	// no keys-checksum annotation, matching a node whose keys were rejected
+	// before an operator upgrade.
+	r := reconcilerFor(c)
+	reconcile(t, ctx, r, dn.Name, ns)
+
+	sts := &appsv1.StatefulSet{}
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(dn), sts))
+	require.Empty(
+		t,
+		sts.Spec.Template.Annotations[resources.KeysChecksumAnnotation],
+	)
+
+	require.NoError(t, c.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: secretKey.Name, Namespace: secretKey.Namespace,
+		},
+		Data: pqBundle(t),
+	}))
+	reconcile(t, ctx, r, dn.Name, ns)
+
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(dn), sts))
+	stampedChecksum := sts.Spec.Template.Annotations[resources.KeysChecksumAnnotation]
+	assert.NotEmpty(t, stampedChecksum, "unstamped MonitorOnly StatefulSet must be initialized")
+	kesEnv, ok := templateEnv(sts.Spec.Template, resources.KESKeyEnv)
+	require.True(t, ok)
+	assert.Equal(t, "/data/.pq-kes/kes.skey", kesEnv)
+
+	got := &dingov1alpha1.DingoNode{}
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(dn), got))
+	cond := meta.FindStatusCondition(got.Status.Conditions, condKeysValid)
+	require.NotNil(t, cond)
+	assert.Equal(t, metav1.ConditionTrue, cond.Status)
+	assert.Equal(t, reasonPostQuantumStructural, cond.Reason)
+	assert.NotContains(t, cond.Message, "replacement observed without delivery")
+	assert.Nil(t, meta.FindStatusCondition(got.Status.Conditions, condDegraded))
+
+	// Once stamped, a later replacement in MonitorOnly mode is held.
+	secret := &corev1.Secret{}
+	require.NoError(t, c.Get(ctx, secretKey, secret))
+	secret.Data[keyFileKES] = pqEnvelope(t, pqKESType, []any{
+		uint64(1), []byte("kes-state-2"),
+	})
+	require.NoError(t, c.Update(ctx, secret))
+	reconcile(t, ctx, r, dn.Name, ns)
+
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(dn), sts))
+	assert.Equal(
+		t,
+		stampedChecksum,
+		sts.Spec.Template.Annotations[resources.KeysChecksumAnnotation],
+		"subsequent MonitorOnly replacement must keep the stamped template",
+	)
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(dn), got))
+	cond = meta.FindStatusCondition(got.Status.Conditions, condKeysValid)
+	require.NotNil(t, cond)
+	assert.Contains(t, cond.Message, "replacement observed without delivery")
 }
