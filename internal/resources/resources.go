@@ -94,6 +94,11 @@ const (
 	keysSourcePath = "/var/run/dingo-keys-source"
 	keysVolumeName = "block-producer-keys"
 	keysMountPath  = "/keys"
+	// pqKESDir holds a post-quantum KES signing key on the persistent data
+	// volume so Dingo can write evolved periods atomically and keep them
+	// across pod restarts.
+	pqKESDir     = dataMountPath + "/.pq-kes"
+	pqKESKeyPath = pqKESDir + "/kes.skey"
 
 	topologyVolumeName = "topology"
 	topologyMountPath  = "/config"
@@ -603,6 +608,10 @@ type RenderOptions struct {
 	// vote.skey in the keys Secret. Like the other key env it applies only
 	// where the keys are mounted.
 	MountVoteKey bool
+	// PostQuantumKeys stages kes.skey onto the persistent data volume instead
+	// of the read-only memory volume so Dingo can persist evolved post-quantum
+	// KES keys across restarts.
+	PostQuantumKeys bool
 	// DataVolumeName is the data volume claim template name of the live
 	// StatefulSet. Claim templates are immutable, so an existing StatefulSet
 	// keeps its original name. Empty selects DefaultDataVolumeName.
@@ -715,9 +724,13 @@ func BuildEnv(dn *dingov1alpha1.DingoNode, opts RenderOptions) []corev1.EnvVar {
 			// With a remote signing agent no kes.skey is staged, and Dingo
 			// refuses CARDANO_SHELLEY_KES_KEY alongside an agent address.
 			if bp.SigningAgent == nil {
+				kesPath := keysMountPath + "/kes.skey"
+				if opts.PostQuantumKeys {
+					kesPath = pqKESKeyPath
+				}
 				env = append(env, corev1.EnvVar{
 					Name:  KESKeyEnv,
-					Value: keysMountPath + "/kes.skey",
+					Value: kesPath,
 				})
 			}
 			env = append(env, corev1.EnvVar{

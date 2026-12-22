@@ -819,10 +819,12 @@ func (r *DingoNodeReconciler) reconcileResources(
 				if err != nil {
 					return err
 				}
+				opts.PostQuantumKeys = state.PostQuantum
 				full := keysChecksum(secret)
 				monitorOnly := bp.Rotation.Mode ==
 					dingov1alpha1.RotationModeMonitorOnly
-				if monitorOnly && live.exists {
+				liveHasKeys := live.exists && live.checksum != ""
+				if monitorOnly && liveHasKeys {
 					// MonitorOnly observes and validates replacement bundles but
 					// does not deliver them. Keep every key-derived template value
 					// from the live pod.
@@ -839,7 +841,8 @@ func (r *DingoNodeReconciler) reconcileResources(
 				} else {
 					live.agent = resources.UsesSigningAgent(dn)
 					rollout := decideKeysRollout(
-						resources.ReloadsKeysInPlace(dn), live,
+						resources.ReloadsKeysInPlace(dn) && !state.PostQuantum,
+						live,
 						full, staticKeysChecksum(secret.Data),
 						pool, state.Counter, dn.Status.OpCert.LoadedCounter,
 						dn.Status.OpCert.RolledCounter,
@@ -868,16 +871,12 @@ func (r *DingoNodeReconciler) reconcileResources(
 						)
 					}
 				}
-				// A fresh MonitorOnly pod still needs the initial approval
-				// ConfigMap when its render includes the reload sidecar. A later
-				// replacement withdraws that approval.
-				if monitorOnly && !live.exists &&
-					resources.ReloadsKeysInPlace(dn) {
-					if err := r.upsertKeysApprovalConfigMap(
-						ctx, dn,
-						approvedKeysDigest(secret.Data),
-					); err != nil {
-						return fmt.Errorf("apply keys approval configmap: %w", err)
+				// Post-quantum bundles always roll the pod and run no staging
+				// sidecar, so remove any approval ConfigMap an earlier render
+				// left when the template is not held.
+				if state.PostQuantum && !keepTemplate {
+					if err := r.deleteKeysApprovalConfigMap(ctx, dn); err != nil {
+						return err
 					}
 				}
 				voteData, _, _ := voteKeyFile(secret.Data)
@@ -898,7 +897,7 @@ func (r *DingoNodeReconciler) reconcileResources(
 				if state.UnusedKESKey {
 					msg += "; " + unusedKESKeyMessage
 				}
-				if monitorOnly && live.exists && live.checksum != full {
+				if monitorOnly && liveHasKeys && live.checksum != full {
 					if !state.PostQuantum {
 						reason = "OpCertObserved"
 					}

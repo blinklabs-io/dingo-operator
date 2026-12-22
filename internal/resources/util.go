@@ -128,12 +128,73 @@ if [ -n "${vote}" ]; then
 fi
 `
 
-// keysScript returns the staging script for dn's keys, chosen by the spec, not
-// by what the Secret holds: a node that signs through an agent never stages a
-// kes.skey, even one left in the Secret.
-func keysScript(dn *dingov1alpha1.DingoNode) string {
+// preparePostQuantumKeysScript stages a post-quantum block producer's keys.
+// vrf.skey, opcert.cert and optional vote.skey go to the read-only memory
+// volume as usual, while kes.skey is seeded onto the persistent data volume so
+// Dingo can write evolved periods in place and keep them across pod restarts.
+// Re-runs preserve the evolved key while the source Secret's kes.skey digest is
+// unchanged, and replace it when a rotation delivers a new Secret.
+const preparePostQuantumKeysScript = `set -eu
+source_dir="${DINGO_KEYS_SOURCE:-/var/run/dingo-keys-source}"
+destination_dir="${DINGO_KEYS_DESTINATION:-/keys}"
+pq_kes_dir="${DINGO_PQ_KES_DIR:-` + pqKESDir + `}"
+umask 077
+cp "${source_dir}/vrf.skey" "${destination_dir}/vrf.skey"
+# The operational certificate is opcert.cert or, as in the dingo Helm chart,
+# node.cert. Dingo is always pointed at /keys/opcert.cert.
+cert=node.cert
+if [ -s "${source_dir}/opcert.cert" ]; then
+  cert=opcert.cert
+fi
+cp "${source_dir}/${cert}" "${destination_dir}/opcert.cert"
+chmod 0600 \
+  "${destination_dir}/vrf.skey" \
+  "${destination_dir}/opcert.cert"
+mkdir -p "${pq_kes_dir}"
+chmod 0700 "${pq_kes_dir}"
+hash_out="$(sha256sum "${source_dir}/kes.skey")"
+want="${hash_out%% *}"
+[ -n "${want}" ]
+if [ ! -s "${pq_kes_dir}/kes.skey" ] ||
+  [ ! -s "${pq_kes_dir}/.source-sha256" ] ||
+  [ "$(cat "${pq_kes_dir}/.source-sha256")" != "${want}" ]; then
+  rm -f "${pq_kes_dir}/.kes.skey.new" "${pq_kes_dir}/.source-sha256.new"
+  cp "${source_dir}/kes.skey" "${pq_kes_dir}/.kes.skey.new"
+  chmod 0600 "${pq_kes_dir}/.kes.skey.new"
+  copied_out="$(sha256sum "${pq_kes_dir}/.kes.skey.new")"
+  copied="${copied_out%% *}"
+  [ -n "${copied}" ]
+  printf '%s\n' "${copied}" > "${pq_kes_dir}/.source-sha256.new"
+  chmod 0600 "${pq_kes_dir}/.source-sha256.new"
+  mv -f "${pq_kes_dir}/.kes.skey.new" "${pq_kes_dir}/kes.skey"
+  rm -f "${pq_kes_dir}/kes.skey.evolved" "${pq_kes_dir}"/.kes-evolved-*
+  mv -f "${pq_kes_dir}/.source-sha256.new" "${pq_kes_dir}/.source-sha256"
+else
+  chmod 0600 "${pq_kes_dir}/kes.skey"
+fi
+# vote.skey (or the dingo Helm chart's bls.skey) is the optional Leios vote
+# signing key; Dingo requires it to be owner-only.
+vote=
+if [ -s "${source_dir}/vote.skey" ]; then
+  vote=vote.skey
+elif [ -s "${source_dir}/bls.skey" ]; then
+  vote=bls.skey
+fi
+if [ -n "${vote}" ]; then
+  cp "${source_dir}/${vote}" "${destination_dir}/vote.skey"
+  chmod 0600 "${destination_dir}/vote.skey"
+fi
+`
+
+// keysScript returns the staging script for dn's keys: an agent-signed node
+// never stages kes.skey, and a post-quantum node seeds kes.skey onto its
+// persistent data volume while keeping the classical script byte-identical.
+func keysScript(dn *dingov1alpha1.DingoNode, opts RenderOptions) string {
 	if UsesSigningAgent(dn) {
 		return prepareSigningAgentKeysScript
+	}
+	if opts.PostQuantumKeys {
+		return preparePostQuantumKeysScript
 	}
 	return prepareBlockProducerKeysScript
 }
@@ -215,7 +276,7 @@ func initContainers(
 		Resources:       dn.Spec.Resources,
 	}}
 	if mountsBlockProducerKeys(dn, opts) {
-		script := keysScript(dn)
+		script := keysScript(dn, opts)
 		mounts := []corev1.VolumeMount{
 			{
 				Name:      keysSourceName,
@@ -236,6 +297,11 @@ func initContainers(
 					MountPath: keysMountPath,
 				},
 			)
+		} else if !UsesSigningAgent(dn) && opts.PostQuantumKeys {
+			mounts = append(mounts, corev1.VolumeMount{
+				Name:      opts.dataVolume(),
+				MountPath: dataMountPath,
+			})
 		}
 		containers = append(containers, corev1.Container{
 			Name:            keysInitName,

@@ -835,11 +835,15 @@ bound; the claim is not replaced), `NoReplicas` (status `Unknown`: with
 and `ClaimsExist`. Once a claim exists the source is no
 longer checked, and a failed claim is reported but never replaced.
 
-Only the data claim is cloned. KES, VRF and opcert material is mounted from
-Secrets and memory-backed volumes, never stored on the data volume, so a clone
-carries no signing credentials and does not make a node a block producer.
-Cloned data from a source that never finished its own Mithril bootstrap
-resumes it.
+Only the data claim is cloned. For classical block producers, KES, VRF and
+opcert material is mounted from Secrets and memory-backed volumes, never stored
+on the data volume, so a clone carries no signing credentials and does not make
+a node a block producer. A post-quantum block producer persists its evolved
+`kes.skey` under `/data/.pq-kes` on the data volume (and leaves that directory
+behind if switched back to classical keys), so do not clone a post-quantum
+block producer's data claim into another node; clone from a relay claim
+instead. Cloned data from a source that never finished its own Mithril
+bootstrap resumes it.
 
 Whether a CSI driver implements cloning, and the exact zone its clone lands
 in, are known only to the driver: the operator reports them through

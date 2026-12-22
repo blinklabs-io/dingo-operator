@@ -319,9 +319,23 @@ contract is:
   counter and KES period checks are not applied, the optional vote key is
   still checked, and `status.opcert.onDiskCounter` is left untouched. An
   accepted bundle reports `KeysValid=True`/`PostQuantumStructural` and rolls
-  the pod like any other; a rejected one holds the template as below. Its
-  counter reads as 0, never above the loaded one, so `reloadInPlace` rolls
-  the pod instead of reloading it in place. A node with
+  the pod like any other; a rejected one holds the template as below. Because
+  Dingo persists evolved post-quantum KES keys atomically beside
+  `CARDANO_SHELLEY_KES_KEY`, the `prepare-block-producer-keys` init container
+  seeds `kes.skey` into an owner-only `/data/.pq-kes` directory on the
+  persistent data volume and points `CARDANO_SHELLEY_KES_KEY` at
+  `/data/.pq-kes/kes.skey`, keeping `vrf.skey`, `opcert.cert`, and any
+  `vote.skey` on the read-only `/keys` volume. Subsequent pod starts leave the
+  evolved `/data/.pq-kes/kes.skey` intact while the Secret's `kes.skey` SHA-256
+  matches `.source-sha256`, and replace it when a rotation updates the Secret
+  (removing stale evolution files before committing the new `.source-sha256`).
+  Because classical templates do not mount `/data` into
+  `prepare-block-producer-keys`, `/data/.pq-kes` survives on the data volume if
+  a producer moves back to classical keys and should be removed manually when
+  retiring or cloning the claim. Post-quantum bundles always roll the pod
+  rather than reloading in place, so `reloadInPlace` emits no
+  `CARDANO_SHELLEY_KEY_WATCH_INTERVAL`, staging sidecar, or keys approval
+  ConfigMap. A node with
   `spec.blockProducer.signingAgent`, and so every pool list, refuses a
   post-quantum bundle (post-quantum keys are not supported with a signing
   agent or in a pool list): the agent protocol carries a classical KES key.
