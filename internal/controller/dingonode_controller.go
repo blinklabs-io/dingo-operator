@@ -48,9 +48,11 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -2332,7 +2334,10 @@ func dingoNodePredicate() predicate.Predicate {
 
 // SetupWithManager registers the reconciler and its owned types.
 func (r *DingoNodeReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	// Initial-list work must progress even while other nodes continuously
+	// enqueue updates; the default priority queue can starve that work.
 	b := ctrl.NewControllerManagedBy(mgr).
+		WithOptions(controller.Options{UsePriorityQueue: ptr.To(false)}).
 		For(
 			&dingov1alpha1.DingoNode{},
 			builder.WithPredicates(dingoNodePredicate()),
