@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/config"
+	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
 
@@ -231,6 +232,59 @@ func startManager(t *testing.T) (client.Client, context.Context) {
 // watchDeadline is well inside requeueInterval, so a change seen before it was
 // delivered by a watch rather than by the periodic requeue.
 const watchDeadline = 30 * time.Second
+
+// workqueueDepthPriorities returns the priority label of every
+// workqueue_depth series of the named controller's queue. The priority queue
+// labels its series with a priority; the FIFO queue leaves the label empty.
+func workqueueDepthPriorities(t *testing.T, name string) []string {
+	t.Helper()
+	families, err := crmetrics.Registry.Gather()
+	require.NoError(t, err)
+	var priorities []string
+	for _, mf := range families {
+		if mf.GetName() != "workqueue_depth" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			labels := map[string]string{}
+			for _, l := range m.GetLabel() {
+				labels[l.GetName()] = l.GetValue()
+			}
+			if labels["name"] == name {
+				priorities = append(priorities, labels["priority"])
+			}
+		}
+	}
+	return priorities
+}
+
+// SetupWithManager must select the FIFO queue: the priority queue can starve
+// initial-list work while other nodes keep enqueueing updates.
+func TestSetupWithManagerUsesFIFOQueue(t *testing.T) {
+	// Not t.Parallel: reads controller-runtime's process-global metrics
+	// registry, which every manager in this package registers into.
+	c, ctx := startManager(t)
+	createNamespace(t, ctx, c, "queue-fifo")
+	require.NoError(t, c.Create(ctx, watchNode("queue-fifo", "node", "")))
+	// A reconcile has run, so the controller's queue exists and was used.
+	require.Eventually(t, func() bool {
+		return c.Get(
+			ctx,
+			types.NamespacedName{Name: "node", Namespace: "queue-fifo"},
+			&appsv1.StatefulSet{},
+		) == nil
+	}, watchDeadline, 100*time.Millisecond)
+
+	priorities := workqueueDepthPriorities(t, "dingonode")
+	require.NotEmpty(t, priorities, "no workqueue_depth series for dingonode")
+	for _, priority := range priorities {
+		assert.Empty(
+			t,
+			priority,
+			"dingonode queue has a priority label, so it is a priority queue",
+		)
+	}
+}
 
 func TestConfigRefChangeAppliedWithoutRequeue(t *testing.T) {
 	c, ctx := startManager(t)
