@@ -290,7 +290,7 @@ func ValidateServiceAccountAnnotations(dn *dingov1alpha1.DingoNode) error {
 		return errs.ToAggregate()
 	}
 	for _, key := range sortedKeys(annotations) {
-		if strings.HasPrefix(key, "dingo.blinklabs.io/") {
+		if strings.HasPrefix(strings.ToLower(key), "dingo.blinklabs.io/") {
 			return fmt.Errorf(
 				"serviceAccountAnnotations key %q is reserved for the operator",
 				key,

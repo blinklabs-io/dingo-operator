@@ -122,6 +122,14 @@ func pathsOverlap(a, b string) bool {
 		strings.HasPrefix(b, a+"/")
 }
 
+// homeHidden reports whether the node's effective HOME is hidden from path
+// checks: a valueFrom entry in spec.env, or a $(VAR) reference in
+// spec.environment that Kubernetes expands from other variables at pod start.
+func homeHidden(dn *dingov1alpha1.DingoNode) bool {
+	return specEnvSet(dn, "HOME") ||
+		strings.Contains(dn.Spec.Environment["HOME"], "$(")
+}
+
 // ValidateSpecVolumes checks spec.volumes and spec.volumeMounts. The node
 // container mounts user volumes beside the operator's, so a volume may not
 // take an operator volume's name, a mount may not reach an operator volume or
@@ -150,6 +158,13 @@ func ValidateSpecVolumes(dn *dingov1alpha1.DingoNode) error {
 			"spec.env HOME hides where Dingo reads its configuration file, " +
 				"which spec.volumeMounts must keep clear; set HOME in " +
 				"spec.environment",
+		)
+	}
+	if len(dn.Spec.VolumeMounts) > 0 &&
+		strings.Contains(dn.Spec.Environment["HOME"], "$(") {
+		return errors.New(
+			"spec.environment HOME must not use $(...) variable expansion " +
+				"while spec.volumeMounts is set; set a literal HOME path",
 		)
 	}
 	mounted := make(map[string]bool, len(dn.Spec.VolumeMounts))
@@ -243,6 +258,14 @@ func checkVolumeSource(
 		n++
 		if s.Driver == "" {
 			return errors.New("csi needs a driver")
+		}
+		if ref := s.NodePublishSecretRef; ref != nil {
+			if ref.Name == "" {
+				return errors.New("csi nodePublishSecretRef needs a name")
+			}
+			if err := checkSecretRef(dn, ref.Name); err != nil {
+				return fmt.Errorf("csi nodePublishSecretRef %w", err)
+			}
 		}
 	}
 	if s := src.Ephemeral; s != nil {
@@ -435,30 +458,37 @@ func checkVolumeMount(
 	return nil
 }
 
-// specVolumeNames returns the spec.volumes names the pod carries:
-// ValidateSpecVolumes keeps them apart from the operator's, and an entry that
-// fails its checks or takes a name the render already uses is left out
-// anyway, so a user volume never replaces an operator volume.
-func specVolumeNames(
+// specVolumes returns deep copies of the spec.volumes entries the pod carries
+// and the set of their names. ValidateSpecVolumes keeps them apart from the
+// operator's, and any name seen more than once or failing checkVolume is
+// skipped in order so an invalid first entry can never be selected by a valid
+// duplicate after it.
+func specVolumes(
 	dn *dingov1alpha1.DingoNode,
 	opts RenderOptions,
-) map[string]bool {
+) ([]corev1.Volume, map[string]bool) {
 	if len(dn.Spec.Volumes) == 0 {
-		return nil
+		return nil, nil
 	}
-	taken := map[string]bool{opts.dataVolume(): true}
+	seen := map[string]bool{opts.dataVolume(): true}
 	for _, v := range operatorVolumes(dn, opts) {
-		taken[v.Name] = true
+		seen[v.Name] = true
 	}
+	accepted := make([]corev1.Volume, 0, len(dn.Spec.Volumes))
 	names := make(map[string]bool, len(dn.Spec.Volumes))
 	for i := range dn.Spec.Volumes {
 		v := &dn.Spec.Volumes[i]
-		if taken[v.Name] || names[v.Name] || checkVolume(dn, v) != nil {
+		if seen[v.Name] {
+			continue
+		}
+		seen[v.Name] = true
+		if checkVolume(dn, v) != nil {
 			continue
 		}
 		names[v.Name] = true
+		accepted = append(accepted, *v.DeepCopy())
 	}
-	return names
+	return accepted, names
 }
 
 // appendSpecVolumes appends copies of the spec.volumes entries the pod
@@ -468,16 +498,8 @@ func appendSpecVolumes(
 	opts RenderOptions,
 	vols []corev1.Volume,
 ) []corev1.Volume {
-	names := specVolumeNames(dn, opts)
-	for i := range dn.Spec.Volumes {
-		v := &dn.Spec.Volumes[i]
-		if names[v.Name] {
-			// Only the first entry under a name is carried.
-			delete(names, v.Name)
-			vols = append(vols, *v.DeepCopy())
-		}
-	}
-	return vols
+	accepted, _ := specVolumes(dn, opts)
+	return append(vols, accepted...)
 }
 
 // appendSpecVolumeMounts appends copies of the spec.volumeMounts entries
@@ -489,10 +511,10 @@ func appendSpecVolumeMounts(
 	opts RenderOptions,
 	mounts []corev1.VolumeMount,
 ) []corev1.VolumeMount {
-	if len(dn.Spec.VolumeMounts) == 0 {
+	if len(dn.Spec.VolumeMounts) == 0 || homeHidden(dn) {
 		return mounts
 	}
-	names := specVolumeNames(dn, opts)
+	_, names := specVolumes(dn, opts)
 	operator := make([]string, 0, len(mounts))
 	for _, m := range mounts {
 		operator = append(operator, m.MountPath)

@@ -1112,7 +1112,8 @@ manages:
   `signing-agent-tls`, `api-tls`, and `block-producer-keys` and every name
   under `block-producer-keys-`. So is a name listed twice.
 - A Secret the node must only receive through the operator is rejected, as a
-  volume and as a `projected` source: the block-producer keys Secret of the
+  volume, a `projected` source, and a CSI `nodePublishSecretRef`: the
+  block-producer keys Secret of the
   node or of any of its pools, the cold signer's `secretRef` and
   `mtlsSecretRef`, and the signing agent's `controlClientCertSecretRef`. So are
   the ConfigMaps the operator writes for the node (`<name>-topology`,
@@ -1131,8 +1132,9 @@ manages:
   there would replace the operator's pool list. Mounts are kept clear of it
   for every `HOME` the node can run with: `/nonexistent` (the image's dingo
   user), `/` (a uid with no passwd entry) and a `HOME` set in
-  `spec.environment`. A `HOME` in `spec.env` hides that path, so it is
-  rejected while `spec.volumeMounts` is set.
+  `spec.environment`. A `HOME` in `spec.env`, or one in `spec.environment`
+  using `$(...)` variable expansion, hides that path and is rejected while
+  `spec.volumeMounts` is set.
 - `subPathExpr`, an absolute `subPath` or one that leaves the volume,
   `mountPropagation` other than `None`, `recursiveReadOnly` without
   `readOnly`, the alpha `bindMountOptions`, and the feature-gated

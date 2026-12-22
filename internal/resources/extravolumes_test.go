@@ -625,8 +625,33 @@ func TestSpecVolumesRefuseKeptSecretsAndConfigMaps(t *testing.T) {
 			}
 			require.ErrorContains(t, ValidateSpecVolumes(dn),
 				"projected.sources[0] secret "+secret+" is "+field)
+			dn.Spec.Volumes = []corev1.Volume{{
+				Name: "x",
+				VolumeSource: corev1.VolumeSource{
+					CSI: &corev1.CSIVolumeSource{
+						Driver: "secrets-store.csi.k8s.io",
+						NodePublishSecretRef: &corev1.LocalObjectReference{
+							Name: secret,
+						},
+					},
+				},
+			}}
+			require.ErrorContains(t, ValidateSpecVolumes(dn),
+				"csi nodePublishSecretRef "+secret+" is "+field)
 		})
 	}
+	emptyCSI := fullBPNode()
+	emptyCSI.Spec.Volumes = []corev1.Volume{{
+		Name: "x",
+		VolumeSource: corev1.VolumeSource{
+			CSI: &corev1.CSIVolumeSource{
+				Driver:               "secrets-store.csi.k8s.io",
+				NodePublishSecretRef: &corev1.LocalObjectReference{},
+			},
+		},
+	}}
+	require.ErrorContains(t, ValidateSpecVolumes(emptyCSI),
+		"csi nodePublishSecretRef needs a name")
 	for _, cm := range []string{"bp-topology", "bp-pools", "bp-keys-approval"} {
 		t.Run("configMap "+cm, func(t *testing.T) {
 			t.Parallel()
@@ -747,6 +772,24 @@ func TestSpecVolumesKeepDingoConfigFileClear(t *testing.T) {
 	dn.Spec.VolumeMounts = []corev1.VolumeMount{mountOf("x", "/plugin")}
 	require.ErrorContains(t, ValidateSpecVolumes(dn),
 		"spec.env HOME hides where Dingo reads its configuration file")
+
+	// A HOME using $(VAR) Kubernetes variable expansion in spec.environment is
+	// refused while mounts are present, and dropped by the render backstop.
+	expanded := relayNode()
+	expanded.Spec.Environment = map[string]string{
+		"A":    "/plugin",
+		"HOME": "$(A)",
+	}
+	expanded.Spec.Volumes = []corev1.Volume{emptyDirVolume("x")}
+	expanded.Spec.VolumeMounts = []corev1.VolumeMount{
+		mountOf("x", "/plugin/.dingo"),
+	}
+	require.ErrorContains(t, ValidateSpecVolumes(expanded),
+		"spec.environment HOME must not use $(...) variable expansion")
+	expandedNode, ok := DingoContainer(renderPod(expanded, RenderOptions{}))
+	require.True(t, ok)
+	assert.NotContains(t, expandedNode.VolumeMounts,
+		mountOf("x", "/plugin/.dingo"))
 }
 
 // TestSpecVolumesReservedCoverEveryRender renders every role and option that
@@ -833,6 +876,10 @@ func TestSpecVolumesNeverReachAnOperatorVolume(t *testing.T) {
 		secretVolume(keysSourceName+"-x", "someone-elses-keys"),
 		emptyDirVolume("chart-data"),
 		hostPathVolume("host"),
+		// An invalid first entry followed by a valid duplicate under the same
+		// name must never cause the backstop to emit the invalid first entry.
+		hostPathVolume("dup-bad-first"),
+		emptyDirVolume("dup-bad-first"),
 		secretVolume("kept-secret", "keys-a"),
 		emptyDirVolume("ok"),
 		secretVolume("ok", "duplicate"),
@@ -922,6 +969,12 @@ func TestValidateServiceAccountAnnotations(t *testing.T) {
 			name:        "operator key",
 			annotations: map[string]string{"dingo.blinklabs.io/x": "y"},
 			want: "serviceAccountAnnotations key \"dingo.blinklabs.io/x\" is " +
+				"reserved for the operator",
+		},
+		{
+			name:        "operator key uppercase prefix",
+			annotations: map[string]string{"DINGO.BLINKLABS.IO/x": "y"},
+			want: "serviceAccountAnnotations key \"DINGO.BLINKLABS.IO/x\" is " +
 				"reserved for the operator",
 		},
 	} {

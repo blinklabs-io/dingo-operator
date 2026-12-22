@@ -3028,8 +3028,9 @@ spec:
                   /var/run/dingo-api-tls) or a path of the Dingo image (/bin, /sbin, /lib,
                   /lib64, /usr, /opt/cardano, /proc, /sys), or ~/.dingo/dingo.yaml, which
                   Dingo reads ahead of the operator's /etc/dingo/dingo.yaml, for HOME
-                  /nonexistent, / and any HOME in environment; a HOME in env is refused
-                  while volumeMounts is set. Paths compare by segment, so
+                  /nonexistent, / and any HOME in environment; a HOME in env or a $(...)
+                  reference in environment is refused while volumeMounts is set. Paths
+                  compare by segment, so
                   /etc/dingo/plugin.yaml is accepted and /etc/dingo is not. A path listed
                   twice, subPathExpr, a subPath that is absolute or leaves the volume,
                   mountPropagation other than None, recursiveReadOnly without readOnly
@@ -3121,7 +3122,8 @@ spec:
                   tmp, ipc, topology, cardano-config, dingo-pools-config, signing-agent-tls,
                   api-tls and everything under block-producer-keys), as is a name listed
                   twice. A Secret the node only receives through the operator is refused,
-                  as a volume or a projected source: the node's or a pool's keys Secret,
+                  as a volume, a projected source, or a CSI nodePublishSecretRef: the
+                  node's or a pool's keys Secret,
                   the cold signer's secretRef and mtlsSecretRef, and the signing agent's
                   controlClientCertSecretRef; so are the ConfigMaps the operator writes
                   for the node, and the feature-gated clusterTrustBundle and
