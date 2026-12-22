@@ -897,6 +897,18 @@ type DingoNodeSpec struct {
 	// and cardano_network and cardano_service are rejected.
 	// +optional
 	PodLabels map[string]string `json:"podLabels,omitempty"`
+	// ServiceAccountAnnotations are annotations for the node's ServiceAccount,
+	// for example iam.gke.io/gcp-service-account or eks.amazonaws.com/role-arn
+	// to bind it to a cloud identity. The operator sets exactly these, so an
+	// annotation removed here, or added to the ServiceAccount by hand, is
+	// removed from the ServiceAccount. Keys must
+	// be valid annotation keys, and keys under dingo.blinklabs.io/ are
+	// reserved for the operator. The ServiceAccount keeps
+	// automountServiceAccountToken false; mount a token with a projected
+	// serviceAccountToken source in spec.volumes when a workload identity
+	// needs one.
+	// +optional
+	ServiceAccountAnnotations map[string]string `json:"serviceAccountAnnotations,omitempty"`
 	// +optional
 	Persistence PersistenceSpec `json:"persistence,omitempty"`
 	// +optional
@@ -1000,6 +1012,45 @@ type DingoNodeSpec struct {
 	// bootstrap does not receive these.
 	// +optional
 	Env []corev1.EnvVar `json:"env,omitempty"`
+	// Volumes adds pod volumes for volumeMounts to mount into the node
+	// container: TLS pairs and tokens for the API plugins, plugin
+	// configuration files, workload identity tokens. Each entry sets exactly
+	// one source of secret, configMap, emptyDir, projected, downwardAPI,
+	// persistentVolumeClaim, csi or ephemeral, the volume types the restricted
+	// Pod Security Standard admits; hostPath and the rest are refused. A name
+	// the operator uses for its own volumes is refused (dingo-data, data,
+	// tmp, ipc, topology, cardano-config, dingo-pools-config, signing-agent-tls,
+	// api-tls and everything under block-producer-keys), as is a name listed
+	// twice. A Secret the node only receives through the operator is refused,
+	// as a volume or a projected source: the node's or a pool's keys Secret,
+	// the cold signer's secretRef and mtlsSecretRef, and the signing agent's
+	// controlClientCertSecretRef; so are the ConfigMaps the operator writes
+	// for the node, and the feature-gated clusterTrustBundle and
+	// podCertificate projected sources. Any other Secret in the namespace may
+	// be mounted. A volume no volumeMounts entry names is still added to
+	// the pod. The staging containers and the Mithril bootstrap mount none
+	// of these.
+	// +optional
+	Volumes []corev1.Volume `json:"volumes,omitempty"`
+	// VolumeMounts mounts spec.volumes into the node container. Each entry
+	// names a volume in spec.volumes, never one of the operator's, at a clean
+	// absolute path that neither equals, contains nor sits under a path the
+	// operator mounts (/data, /tmp, /ipc, /config, /cardano-config, /keys,
+	// /etc/dingo/dingo.yaml, /var/run/dingo-keys-source,
+	// /var/run/dingo-keys-approval, /var/run/dingo-signing-agent-tls,
+	// /var/run/dingo-api-tls) or a path of the Dingo image (/bin, /sbin, /lib,
+	// /lib64, /usr, /opt/cardano, /proc, /sys), or ~/.dingo/dingo.yaml, which
+	// Dingo reads ahead of the operator's /etc/dingo/dingo.yaml, for HOME
+	// /nonexistent, / and any HOME in environment; a HOME in env is refused
+	// while volumeMounts is set. Paths compare by segment, so
+	// /etc/dingo/plugin.yaml is accepted and /etc/dingo is not. A path listed
+	// twice, subPathExpr, a subPath that is absolute or leaves the volume,
+	// mountPropagation other than None, recursiveReadOnly without readOnly
+	// and bindMountOptions are refused. The container's root filesystem is
+	// read-only, so a volume is the only writable place besides the
+	// operator's.
+	// +optional
+	VolumeMounts []corev1.VolumeMount `json:"volumeMounts,omitempty"`
 	// +optional
 	Mithril MithrilSpec `json:"mithril,omitempty"`
 	// HistoryExpiry runs Dingo's local history expiry, which replaces the

@@ -440,6 +440,13 @@ contract is:
     `Degraded` messages end with "pod template update held until the keys
     Secret validates". Fix the Secret; do not leave a refused bundle sitting
     in it.
+  - The staged copy is the node's only way to the keys. `spec.volumes` may
+    not name the node's or a pool's keys Secret, as a volume or a projected
+    source, nor the cold signer and agent control Secrets, and
+    `spec.volumeMounts` may not reach an operator volume or path, nor
+    `~/.dingo/dingo.yaml`, which Dingo reads ahead of the pool list at
+    `/etc/dingo/dingo.yaml` (`resources.ValidateSpecVolumes`, with a
+    render-time backstop).
 - On a missing keys Secret: `KeysValid=False`/`KeysSecretMissing`,
   `Degraded=True` and a Warning Event. On an existing StatefulSet the live pod
   template and its checksum are kept, as on rejection, so the operator does not

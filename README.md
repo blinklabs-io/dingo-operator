@@ -1096,6 +1096,83 @@ spec:
           key: secret-key
 ```
 
+`spec.volumes` and `spec.volumeMounts` add volumes to the pod and mount them in
+the node container, for files Dingo or its plugins read: TLS pairs for the API
+plugins, plugin configuration, cloud credentials and workload identity tokens.
+Only the node container mounts them; the key staging containers and the
+Mithril bootstrap do not. The checks keep them apart from what the operator
+manages:
+
+- A volume sets exactly one of `secret`, `configMap`, `emptyDir`, `projected`,
+  `downwardAPI`, `persistentVolumeClaim`, `csi` or `ephemeral`, the volume types
+  the restricted Pod Security Standard admits. `hostPath` and every other type
+  are rejected.
+- A volume name the operator uses is rejected: `dingo-data`, `data`, `tmp`,
+  `ipc`, `topology`, `cardano-config`, `dingo-pools-config`,
+  `signing-agent-tls`, `api-tls`, and `block-producer-keys` and every name
+  under `block-producer-keys-`. So is a name listed twice.
+- A Secret the node must only receive through the operator is rejected, as a
+  volume and as a `projected` source: the block-producer keys Secret of the
+  node or of any of its pools, the cold signer's `secretRef` and
+  `mtlsSecretRef`, and the signing agent's `controlClientCertSecretRef`. So are
+  the ConfigMaps the operator writes for the node (`<name>-topology`,
+  `<name>-pools` and `<name>-keys-approval`).
+- A mount names a volume in `spec.volumes`, so it never reaches an operator
+  volume. Its `mountPath` is a clean absolute path other than `/`, used once,
+  that neither equals, contains nor sits under a path the operator mounts
+  (`/data`, `/tmp`, `/ipc`, `/config`, `/cardano-config`, `/keys`,
+  `/etc/dingo/dingo.yaml`, `/var/run/dingo-keys-source`,
+  `/var/run/dingo-keys-approval`, `/var/run/dingo-signing-agent-tls`,
+  `/var/run/dingo-api-tls`) or a path of the Dingo image (`/bin`, `/sbin`,
+  `/lib`, `/lib64`, `/usr`, `/opt/cardano`, `/proc`, `/sys`). Paths compare by
+  segment: `/etc/dingo/plugin.yaml` and `/database` are accepted, `/etc/dingo`
+  and `/data/db` are not.
+- Dingo reads `~/.dingo/dingo.yaml` ahead of `/etc/dingo/dingo.yaml`, so a file
+  there would replace the operator's pool list. Mounts are kept clear of it
+  for every `HOME` the node can run with: `/nonexistent` (the image's dingo
+  user), `/` (a uid with no passwd entry) and a `HOME` set in
+  `spec.environment`. A `HOME` in `spec.env` hides that path, so it is
+  rejected while `spec.volumeMounts` is set.
+- `subPathExpr`, an absolute `subPath` or one that leaves the volume,
+  `mountPropagation` other than `None`, `recursiveReadOnly` without
+  `readOnly`, the alpha `bindMountOptions`, and the feature-gated
+  `clusterTrustBundle` and `podCertificate` projected sources are rejected.
+
+The checks see one DingoNode, so a volume can mount any other Secret in the
+namespace, including one another node forges from: grant write access to
+DingoNodes as you would read access to Secrets.
+
+The container's root filesystem is read-only, so a writable volume
+(`emptyDir`, `ephemeral` or a claim) is the place for anything a plugin
+writes. Secret, ConfigMap and projected volumes update in place, but the
+operator does not watch them, so a file Dingo reads only at startup changes on
+the next restart.
+
+`spec.serviceAccountAnnotations` sets the annotations of the node's
+ServiceAccount, for example `iam.gke.io/gcp-service-account` or
+`eks.amazonaws.com/role-arn` to bind it to a cloud identity. The operator sets
+exactly these: an annotation removed from the spec is removed from the
+ServiceAccount, and so is one added to the ServiceAccount by hand, including on
+the first reconcile after upgrading to an operator with this field. Keys must be
+valid annotation keys; keys under `dingo.blinklabs.io/` are rejected. The
+ServiceAccount keeps `automountServiceAccountToken: false`, so a workload that
+needs a ServiceAccount token mounts one with a `projected`
+`serviceAccountToken` source.
+
+```yaml
+spec:
+  serviceAccountAnnotations:
+    iam.gke.io/gcp-service-account: dingo@my-project.iam.gserviceaccount.com
+  volumes:
+    - name: mesh-tls
+      secret:
+        secretName: mesh-tls
+  volumeMounts:
+    - name: mesh-tls
+      mountPath: /var/run/mesh-tls
+      readOnly: true
+```
+
 The managed NetworkPolicy admits only enabled API ports. `apis.ingressFrom` uses
 standard NetworkPolicy peers; each peer's namespace and pod selectors are ANDed.
 With no explicit peers, API clients must carry `dingo.blinklabs.io/api=allowed` on

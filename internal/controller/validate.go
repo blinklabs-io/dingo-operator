@@ -154,6 +154,12 @@ func validateSpec(dn *dingov1alpha1.DingoNode) error {
 	if err := resources.ValidateSpecEnv(dn); err != nil {
 		return err
 	}
+	if err := resources.ValidateSpecVolumes(dn); err != nil {
+		return err
+	}
+	if err := resources.ValidateServiceAccountAnnotations(dn); err != nil {
+		return err
+	}
 
 	if resources.UsesObservabilityExport(dn) &&
 		!resources.SupportsObservabilityExport(dn) {

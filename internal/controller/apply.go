@@ -77,6 +77,10 @@ func (r *DingoNodeReconciler) upsertServiceAccount(
 	}
 	err := createOrUpdateWithRetry(ctx, r.Client, sa, func() error {
 		sa.Labels = desired.Labels
+		// spec.serviceAccountAnnotations is the whole set, as
+		// relayService.annotations is for the Service, so one removed there
+		// is removed here.
+		sa.Annotations = desired.Annotations
 		sa.AutomountServiceAccountToken = desired.AutomountServiceAccountToken
 		return ctrl.SetControllerReference(dn, sa, r.Scheme)
 	})
