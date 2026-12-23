@@ -15,12 +15,18 @@
 package resources
 
 import (
+	"fmt"
+	"maps"
+	"strings"
+
 	dingov1alpha1 "github.com/blinklabs-io/dingo-operator/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
 // PDBEnabled reports whether a block producer gets its PodDisruptionBudget.
@@ -258,14 +264,38 @@ func labelledClientPeers(label string) []networkingv1.NetworkPolicyPeer {
 
 // BuildServiceAccount constructs the per-node ServiceAccount referenced by the
 // StatefulSet pod template. Automount is disabled: a Dingo node needs no API
-// access.
+// access. Its annotations are a copy of spec.serviceAccountAnnotations.
 func BuildServiceAccount(dn *dingov1alpha1.DingoNode) *corev1.ServiceAccount {
 	return &corev1.ServiceAccount{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      dn.Name,
-			Namespace: dn.Namespace,
-			Labels:    Labels(dn),
+			Name:        dn.Name,
+			Namespace:   dn.Namespace,
+			Labels:      Labels(dn),
+			Annotations: maps.Clone(dn.Spec.ServiceAccountAnnotations),
 		},
 		AutomountServiceAccountToken: new(false),
 	}
+}
+
+// ValidateServiceAccountAnnotations rejects spec.serviceAccountAnnotations
+// that Kubernetes would refuse on the ServiceAccount (an invalid key, or more
+// than 256 KiB in all), and keys under dingo.blinklabs.io/, which belong to
+// the operator.
+func ValidateServiceAccountAnnotations(dn *dingov1alpha1.DingoNode) error {
+	annotations := dn.Spec.ServiceAccountAnnotations
+	fld := field.NewPath("spec", "serviceAccountAnnotations")
+	if errs := apivalidation.ValidateAnnotations(
+		annotations, fld,
+	); len(errs) > 0 {
+		return errs.ToAggregate()
+	}
+	for _, key := range sortedKeys(annotations) {
+		if strings.HasPrefix(strings.ToLower(key), "dingo.blinklabs.io/") {
+			return fmt.Errorf(
+				"serviceAccountAnnotations key %q is reserved for the operator",
+				key,
+			)
+		}
+	}
+	return nil
 }

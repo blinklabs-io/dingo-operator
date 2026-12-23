@@ -1118,3 +1118,31 @@ func TestValidateSpecAutoRotationTopLevelNodeToClient(t *testing.T) {
 	dn.Spec.NodeToClient.Enabled = true
 	require.NoError(t, validateSpec(dn))
 }
+
+func TestValidateSpecChecksSpecVolumesAndServiceAccount(t *testing.T) {
+	t.Parallel()
+	dn := &dingov1alpha1.DingoNode{
+		ObjectMeta: metav1.ObjectMeta{Name: "relay"},
+		Spec: dingov1alpha1.DingoNodeSpec{
+			Role:     dingov1alpha1.RoleRelay,
+			Network:  "preview",
+			Topology: validTopology,
+		},
+	}
+	require.NoError(t, validateSpec(dn))
+	dn.Spec.Volumes = []corev1.Volume{{
+		Name: "host",
+		VolumeSource: corev1.VolumeSource{
+			HostPath: &corev1.HostPathVolumeSource{Path: "/"},
+		},
+	}}
+	require.ErrorContains(t, validateSpec(dn), "hostPath is not supported")
+	dn.Spec.Volumes = nil
+	dn.Spec.VolumeMounts = []corev1.VolumeMount{{Name: "x", MountPath: "/x"}}
+	require.ErrorContains(t, validateSpec(dn), "names no volume")
+	dn.Spec.VolumeMounts = nil
+	dn.Spec.ServiceAccountAnnotations = map[string]string{
+		"dingo.blinklabs.io/x": "y",
+	}
+	require.ErrorContains(t, validateSpec(dn), "reserved for the operator")
+}

@@ -1154,10 +1154,19 @@ func volumeMounts(
 			},
 		)
 	}
-	return mounts
+	return appendSpecVolumeMounts(dn, opts, mounts)
 }
 
+// volumes returns the pod volumes: the operator's, then spec.volumes.
 func volumes(dn *dingov1alpha1.DingoNode, opts RenderOptions) []corev1.Volume {
+	return appendSpecVolumes(dn, opts, operatorVolumes(dn, opts))
+}
+
+// operatorVolumes returns the volumes the operator renders for the pod.
+func operatorVolumes(
+	dn *dingov1alpha1.DingoNode,
+	opts RenderOptions,
+) []corev1.Volume {
 	vols := []corev1.Volume{
 		{
 			Name: tmpVolumeName,
