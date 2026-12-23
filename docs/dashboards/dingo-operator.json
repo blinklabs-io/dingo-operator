@@ -1757,7 +1757,7 @@
         "type": "prometheus",
         "uid": "$datasource"
       },
-      "description": "DingoNodes waiting for the worker, per priority lane of controller-runtime's priority queue. **Priority 0** is the normal lane: watch events and the periodic requeues. **Priority -100** is the low-priority lane controller-runtime uses for bulk re-list work - items queued when the operator starts or its cache resyncs without the object having changed - so that a restart cannot delay a real change; higher priority is served first. Depth is a count only: there is no per-DingoNode label, and each DingoNode is queued at most once, so the ceiling is the number of DingoNodes. **Healthy: brief spikes that drain to 0** (7-day maximum: 7 in lane 0, 1 in lane -100). A lane that stays above 0 for minutes means the worker is saturated or hung.",
+      "description": "Queued DingoNodes waiting for the worker. FIFO depth has an empty priority label; the priority 0 and -100 series retain visibility for older priority queues. Sustained nonzero depth indicates a backlog; compare processing time to distinguish saturation from a hung reconcile.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -1860,9 +1860,18 @@
           "expr": "sum(workqueue_depth{namespace=\"$operator_namespace\",name=~\"$controller\",priority=\"-100\"})",
           "legendFormat": "low-priority lane (-100)",
           "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "$datasource"
+          },
+          "expr": "sum(workqueue_depth{namespace=\"$operator_namespace\",name=~\"$controller\",priority=\"\"})",
+          "legendFormat": "FIFO queue",
+          "refId": "C"
         }
       ],
-      "title": "Queue Depth by Priority Lane",
+      "title": "Reconcile Queue Depth",
       "transparent": true,
       "type": "timeseries"
     },
