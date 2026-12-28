@@ -59,7 +59,8 @@ const (
 	// and the keys Secret have moved on.
 	KeysPoolAnnotation = "dingo.blinklabs.io/keys-pool"
 	// SigningAgentCertChecksumAnnotation forces a rollout when the signing
-	// agent client certificate pair changes; Dingo loads it at startup.
+	// agent client certificate pair changes, on images that load it at startup
+	// only; see ReloadsSigningAgentCert.
 	SigningAgentCertChecksumAnnotation = "dingo.blinklabs.io/signing-agent-cert-checksum"
 	// CapabilityVersionAnnotation records, on the StatefulSet itself, the
 	// spec.image.capabilityVersion its pod template was last rendered for.
@@ -597,7 +598,8 @@ type RenderOptions struct {
 	PoolsConfigChecksum string
 	// SigningAgentCertChecksum triggers a rollout when the signing agent
 	// client certificate pair changes. It is rendered only where that Secret
-	// is mounted.
+	// is mounted, and is the live template's own value on an image that
+	// reloads the pair in place.
 	SigningAgentCertChecksum string
 	// Replicas is the desired StatefulSet replica count.
 	Replicas int32
@@ -621,6 +623,8 @@ type RenderOptions struct {
 	// handler that every pod created from the template fails validation on, so
 	// without it no drain hook renders.
 	PreStopSleep bool
+	// BarkTLS is the resolved spec.apis.barkTLS; nil renders none of it.
+	BarkTLS *BarkTLSRenderOptions
 }
 
 // dataVolume returns the data volume and claim template name to render.
@@ -784,6 +788,7 @@ func BuildEnv(dn *dingov1alpha1.DingoNode, opts RenderOptions) []corev1.EnvVar {
 			Value: keyWatchInterval,
 		})
 	}
+	env = append(env, barkTLSEnv(dn, opts)...)
 	env = append(env, apiEnv(dn)...)
 	env = mergeEnv(env, dn.Spec.Environment)
 	// ValidateSpecEnv keeps these names apart from every name above; an
@@ -1154,6 +1159,7 @@ func volumeMounts(
 			},
 		)
 	}
+	mounts = append(mounts, barkTLSMounts(dn, opts)...)
 	return appendSpecVolumeMounts(dn, opts, mounts)
 }
 
@@ -1279,7 +1285,7 @@ func operatorVolumes(
 			},
 		})
 	}
-	return vols
+	return append(vols, barkTLSVolumes(dn, opts)...)
 }
 
 func mountsBlockProducerKeys(

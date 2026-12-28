@@ -10,7 +10,9 @@ operators.
 
 ## Features
 
-- **One CRD, two roles.** `DingoNode` runs as a `relay` or a `blockProducer`.
+- **Two CRDs.** `DingoNode` runs a node as a `relay` or a `blockProducer`;
+  `DingoClient` authorizes a client certificate on the Bark services of the
+  nodes it selects.
 - **Env-var-driven Dingo workloads** as StatefulSets with a persistent DB
   volume, headless + client Services, and an optional PodMonitor.
 - **Node health probes** use Dingo's dedicated listener on canonical
@@ -86,10 +88,12 @@ operators.
   `tls.key`, mounted read-only and read by the operator with the same grant
   as the keys Secret. While that Secret is missing, holds only half the pair,
   or does not load as a matching PEM pair, the pod template is held as for a
-  refused keys bundle. Dingo loads the
-  client certificate at startup, so the operator rolls the pod when `tls.crt`
-  or `tls.key` changes, through a separate checksum annotation that leaves the
-  keys checksum alone.
+  refused keys bundle. Dingo v0.104.0 and later reads a renewed pair in place,
+  so a renewal does not roll the pod. Older images load it at startup, so the
+  operator rolls the pod when `tls.crt` or `tls.key` changes, through a separate
+  checksum annotation that leaves the keys checksum alone. It does the same for
+  an image whose version it cannot tell: set `spec.image.capabilityVersion` on
+  a digest-pinned image to avoid the roll.
   The canonical Dingo image must be one that reads the remote agent settings;
   the default image and older tags are refused as `InvalidSpec` before the
   pod template changes. Dingo v0.93.0 is the first release that qualifies, so
@@ -561,13 +565,14 @@ helm install dingo-operator \
   --namespace dingo-operator --create-namespace
 ```
 
-The chart installs the `DingoNode` CRD, the operator Deployment, RBAC, and
-(optionally) a PodMonitor. See the chart in
+The chart installs the `DingoNode` and `DingoClient` CRDs, the operator
+Deployment, RBAC, and (optionally) a PodMonitor. See the chart in
 [blinklabs-io/helm-charts](https://github.com/blinklabs-io/helm-charts).
 
 The operator reads block-producer Secrets (the keys Secret, a signing agent's
 client certificate and control client certificate, a Bursa signer's mTLS
-credentials) with an uncached `get`
+credentials), and any Secret named by `apis.barkTLS` as a `caBundle`, with an
+uncached `get`
 and keeps no cluster-wide Secret cache or informer. The chart grants that `get`
 only in the release namespace by default, or in the namespaces listed in
 `rbac.keySecretsNamespaces` when that is set. By default a newly delivered key
@@ -588,8 +593,8 @@ below is a chart value under `rbac`:
 
 | Value | Grants | Needed for |
 | --- | --- | --- |
-| `keySecretsNamespaces` | `get` on Secrets in each listed namespace. Empty means the release namespace only. List every namespace that holds a block-producer `DingoNode`. | Any block producer |
-| `readSecretNames` | Limits `get` to the named Secrets plus `keySecretNames`, instead of every Secret in those namespaces. List each Secret the operator reads: the `keys.secretRef` and every `pools[].keys.secretRef` of each block-producer `DingoNode` in the namespace; with a signing agent, its `clientCertSecretRef` and `controlClientCertSecretRef`; and with a cold signer, the Bursa `mtlsSecretRef` or the `secretRef` of a `secret` signer. A Secret not listed is refused at its first read. | Optional hardening, any mode |
+| `keySecretsNamespaces` | `get` on Secrets in each listed namespace. Empty means the release namespace only. List every namespace that holds a block-producer `DingoNode`. | Any block producer, and `apis.barkTLS` with a CA bundle in a Secret |
+| `readSecretNames` | Limits `get` to the named Secrets plus `keySecretNames`, instead of every Secret in those namespaces. List each Secret the operator reads: the `keys.secretRef` and every `pools[].keys.secretRef` of each block-producer `DingoNode` in the namespace; with a signing agent, its `clientCertSecretRef` and `controlClientCertSecretRef`; and with a cold signer, the Bursa `mtlsSecretRef` or the `secretRef` of a `secret` signer; and with `apis.barkTLS`, each `caBundle.secretName`, which the operator reads to validate the bundle before it rolls pods, whether one CA sets a bundle or both. A Secret not listed is refused at its first read. | Optional hardening, any mode |
 | `keySecretsUpdate` with `keySecretNames` | `update` on the Secrets named in `keySecretNames`, in each listed namespace. List the `keys.secretRef` of each `rotation.mode: Auto` node. Rendering fails if `keySecretNames` is empty. | `rotation.mode: Auto`, where the operator writes the new opcert to the keys Secret, and for a local KES key also `kes.skey` and, with a Bursa signer, `kes.pending.skey`. A signing agent keeps the KES key, so only the opcert is written. Leave off for `MonitorOnly` and `Assisted`, which only read it. |
 | `watchKeySecrets` | Adds `list` and `watch` on every Secret in each listed namespace and passes `--key-namespaces`, so a delivered key bundle applies at once. Cannot be combined with `readSecretNames`. Needs an operator image that supports `--key-namespaces`. | Optional, any mode |
 
@@ -1076,7 +1081,9 @@ or reads, because it cannot see a value kept in a Secret: everything under
 `CARDANO_` (Dingo reads every setting under that prefix as well), the managed
 ports, storage and run mode, API ports, hosts and TLS settings, pool and signing
 agent keys, the vote key and history expiry, among others. The error names the
-variable. A Blockfrost auth token supplied here counts as set, so on Dingo
+variable. The exceptions are `SHELLEY_KES_AGENT_CA_FILE`, `_PROFILE` and
+`_SHARED`, with or without `CARDANO_`, on a single-pool node with
+`spec.blockProducer.signingAgent`. A Blockfrost auth token supplied here counts as set, so on Dingo
 0.86.0 through 0.92.3 Blockfrost keeps its loopback host. Kubernetes resolves
 the references when the pod starts, so a changed Secret takes effect on the
 next restart. The Mithril bootstrap does not receive these variables.
@@ -1109,22 +1116,25 @@ manages:
   are rejected.
 - A volume name the operator uses is rejected: `dingo-data`, `data`, `tmp`,
   `ipc`, `topology`, `cardano-config`, `dingo-pools-config`,
-  `signing-agent-tls`, `api-tls`, and `block-producer-keys` and every name
-  under `block-producer-keys-`. So is a name listed twice.
+  `signing-agent-tls`, `api-tls`, `bark-tls`, `bark-client-ca`, and
+  `block-producer-keys` and every name under `block-producer-keys-`. So is a
+  name listed twice.
 - A Secret the node must only receive through the operator is rejected, as a
   volume, a `projected` source, and a CSI `nodePublishSecretRef`: the
   block-producer keys Secret of the
   node or of any of its pools, the cold signer's `secretRef` and
-  `mtlsSecretRef`, and the signing agent's `controlClientCertSecretRef`. So are
-  the ConfigMaps the operator writes for the node (`<name>-topology`,
-  `<name>-pools` and `<name>-keys-approval`).
+  `mtlsSecretRef`, the signing agent's `controlClientCertSecretRef`, and the
+  operator's Bark client certificate. So are the ConfigMaps the operator writes
+  for the node (`<name>-topology`, `<name>-pools`, `<name>-keys-approval` and
+  `<name>-bark-client-ca`).
 - A mount names a volume in `spec.volumes`, so it never reaches an operator
   volume. Its `mountPath` is a clean absolute path other than `/`, used once,
   that neither equals, contains nor sits under a path the operator mounts
   (`/data`, `/tmp`, `/ipc`, `/config`, `/cardano-config`, `/keys`,
   `/etc/dingo/dingo.yaml`, `/var/run/dingo-keys-source`,
   `/var/run/dingo-keys-approval`, `/var/run/dingo-signing-agent-tls`,
-  `/var/run/dingo-api-tls`) or a path of the Dingo image (`/bin`, `/sbin`,
+  `/var/run/dingo-api-tls`, `/var/run/dingo-bark-tls`,
+  `/var/run/dingo-bark-client-ca`) or a path of the Dingo image (`/bin`, `/sbin`,
   `/lib`, `/lib64`, `/usr`, `/opt/cardano`, `/proc`, `/sys`). Paths compare by
   segment: `/etc/dingo/plugin.yaml` and `/database` are accepted, `/etc/dingo`
   and `/data/db` are not.
@@ -1189,6 +1199,71 @@ namespaces). The API grant never opens Bark. To offer ArchiveService more
 widely, put a proxy in front that forwards only ArchiveService. Network
 isolation requires a CNI that enforces NetworkPolicy; APIs still need application
 authentication or an authenticated gateway where appropriate.
+
+`apis.barkTLS` serves Bark over TLS and admits callers of its management
+services by verified client certificate. It needs Dingo v0.104.0 or later. An
+older image, or one whose version the operator cannot tell, is refused as
+`InvalidSpec`, because it would serve those services to anonymous callers: set
+`spec.image.capabilityVersion` on a digest-pinned image. A `DingoClient`
+authorizes one client certificate, by common name or fingerprint, on the nodes
+it selects:
+
+```yaml
+apiVersion: dingo.blinklabs.io/v1alpha1
+kind: DingoNode
+metadata:
+  name: relay
+spec:
+  role: relay
+  network: preview
+  image:
+    tag: "0.104.0"
+  apis:
+    bark: 3003
+    barkTLS:
+      clusterCA:
+        issuerRef:
+          name: cluster-ca
+        caBundle:
+          configMapName: cluster-ca
+      clientsCA:
+        caBundle:
+          configMapName: clients-ca
+      lifecycleEnabled: true
+---
+apiVersion: dingo.blinklabs.io/v1alpha1
+kind: DingoClient
+metadata:
+  name: admin
+spec:
+  nodeRefs: [relay]
+  services: [database, lifecycle]
+  certManager:
+    secretName: admin-bark-tls
+    issuerRef:
+      name: clients-ca
+```
+
+`issuerRef` needs cert-manager installed before the operator starts; without it,
+set `serverSecretRef` to a TLS Secret. The operator validates every `caBundle`,
+in a ConfigMap or a Secret, and holds the pod template while one is missing or
+is not made of certificates alone. Dingo reloads a renewed certificate or CA
+bundle in place, but a `DingoClient` change rolls the pods it selects.
+
+`lifecycleEnabled` and `eventPublishEnabled` require a `caBundle`: without one,
+Bark serves every enabled service to anonymous callers.
+
+A `DingoClient` without a `commonName` or fingerprints authorizes
+`<namespace>/<name>`, here `<namespace>/admin`. Common names are at most 64
+characters, so set `commonName` when that is longer. A certificate from either
+CA is authorized by its common name alone, so all nodes that trust the same
+client CA, in any namespace, share one space of common names, which includes
+each node's `operatorClient.commonName` (`system:dingo-operator` by default).
+Keep names unique across them, and trust the clients CA not to issue the
+operator's. A `DingoClient` that takes the operator's common name on any
+`DingoNode` of its namespace is refused with `OperatorCommonNameConflict`, and
+its `Certificate` is removed. See
+[docs/design.md](docs/design.md#bark-tls-and-dingoclient-specapisbarktls).
 
 `relayService.ingressFrom` uses the same standard NetworkPolicy peer shape for
 the node-to-node listener. On a block producer, these peers are admitted in

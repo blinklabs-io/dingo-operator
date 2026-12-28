@@ -742,7 +742,7 @@ func TestReconcilePoolKeysHoldsTemplateWhileInstallPending(t *testing.T) {
 			)
 			r := poolReconciler(c)
 			initial := resources.RenderOptions{MountKeys: true, Replicas: 1}
-			keep, _, err := r.reconcilePoolKeys(ctx, dn, &initial)
+			keep, _, err := r.reconcilePoolKeys(ctx, dn, &initial, false)
 			require.NoError(t, err)
 			require.False(t, keep)
 			require.NoError(t, c.Create(
@@ -755,7 +755,7 @@ func TestReconcilePoolKeysHoldsTemplateWhileInstallPending(t *testing.T) {
 			ps.LoadedCounter = tc.loaded
 
 			observed := resources.RenderOptions{MountKeys: true, Replicas: 1}
-			keep, msg, err := r.reconcilePoolKeys(ctx, dn, &observed)
+			keep, msg, err := r.reconcilePoolKeys(ctx, dn, &observed, false)
 			require.NoError(t, err)
 			assert.False(t, poolStatus(dn, b.id).KeysValid)
 			var pc corev1.ConfigMap
@@ -845,7 +845,7 @@ func TestReconcilePoolKeysHoldsTemplateForRecordedInstall(t *testing.T) {
 		poolStatus(f.dn, p.id).LoadedCounter = new(int64(3))
 	}
 	initial := resources.RenderOptions{MountKeys: true, Replicas: 1}
-	keep, _, err := f.r.reconcilePoolKeys(ctx, f.dn, &initial)
+	keep, _, err := f.r.reconcilePoolKeys(ctx, f.dn, &initial, false)
 	require.NoError(t, err)
 	require.False(t, keep)
 	require.Contains(t, initial.KeysPool, a.id)
@@ -870,7 +870,7 @@ func TestReconcilePoolKeysHoldsTemplateForRecordedInstall(t *testing.T) {
 		Client: f.c, APIReader: f.c, Scheme: f.r.Scheme,
 	}
 	observed := resources.RenderOptions{MountKeys: true, Replicas: 1}
-	keep, msg, err := restarted.reconcilePoolKeys(ctx, stored, &observed)
+	keep, msg, err := restarted.reconcilePoolKeys(ctx, stored, &observed, false)
 	require.NoError(t, err)
 	assert.False(t, poolStatus(stored, a.id).KeysValid)
 	assert.True(t, keep)
@@ -927,7 +927,7 @@ func TestReconcilePoolKeysClearsRecordedInstall(t *testing.T) {
 	poolStatus(dn, a.id).PendingInstallCounter = 4
 
 	initial := resources.RenderOptions{MountKeys: true, Replicas: 1}
-	keep, _, err := r.reconcilePoolKeys(ctx, dn, &initial)
+	keep, _, err := r.reconcilePoolKeys(ctx, dn, &initial, false)
 	require.NoError(t, err)
 	require.False(t, keep)
 	assert.Zero(t, poolStatus(dn, a.id).PendingInstallCounter)
@@ -937,7 +937,7 @@ func TestReconcilePoolKeysClearsRecordedInstall(t *testing.T) {
 	ps := poolStatus(dn, a.id)
 	ps.OnChainCounter, ps.OnChainCounterAt = 5, &read
 	observed := resources.RenderOptions{MountKeys: true, Replicas: 1}
-	keep, _, err = r.reconcilePoolKeys(ctx, dn, &observed)
+	keep, _, err = r.reconcilePoolKeys(ctx, dn, &observed, false)
 	require.NoError(t, err)
 	assert.False(t, keep)
 	assert.NotContains(t, observed.KeysPool, a.id)

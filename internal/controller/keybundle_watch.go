@@ -18,6 +18,7 @@ import (
 	"context"
 
 	dingov1alpha1 "github.com/blinklabs-io/dingo-operator/api/v1alpha1"
+	"github.com/blinklabs-io/dingo-operator/internal/resources"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -75,26 +76,34 @@ func stripSecretMetadata(obj any) (any, error) {
 	return obj, nil
 }
 
-// keyBundleRefs returns the Secrets a DingoNode reads during reconcile: the
-// keys Secret (one per pool of a pool list), the signing agent's client
-// certificate, and the Bursa cold signer's mTLS credentials.
+// keyBundleRefs returns the Secrets a DingoNode reads: the keys Secret (one
+// per pool of a pool list), the signing agent's client certificate, the
+// Bursa cold signer's mTLS credentials, and for barkTLS the client CA
+// Secrets it validates and the operator's Bark client certificate.
 func keyBundleRefs(dn *dingov1alpha1.DingoNode) []string {
-	bp := dn.Spec.BlockProducer
-	if bp == nil {
-		return nil
-	}
-	refs := []string{bp.Keys.SecretRef}
-	if len(bp.Pools) > 0 {
-		refs = refs[:0]
-		for _, p := range bp.Pools {
-			refs = append(refs, p.Keys.SecretRef)
+	var refs []string
+	if bp := dn.Spec.BlockProducer; bp != nil {
+		if len(bp.Pools) > 0 {
+			for _, p := range bp.Pools {
+				refs = append(refs, p.Keys.SecretRef)
+			}
+		} else {
+			refs = append(refs, bp.Keys.SecretRef)
+		}
+		if bp.SigningAgent != nil && bp.SigningAgent.ClientCertSecretRef != "" {
+			refs = append(refs, bp.SigningAgent.ClientCertSecretRef)
+		}
+		if bp.Rotation.ColdSigner.MTLSSecretRef != "" {
+			refs = append(refs, bp.Rotation.ColdSigner.MTLSSecretRef)
 		}
 	}
-	if bp.SigningAgent != nil && bp.SigningAgent.ClientCertSecretRef != "" {
-		refs = append(refs, bp.SigningAgent.ClientCertSecretRef)
+	for _, ref := range resources.BarkCABundles(dn) {
+		if ref.SecretName != "" {
+			refs = append(refs, ref.SecretName)
+		}
 	}
-	if bp.Rotation.ColdSigner.MTLSSecretRef != "" {
-		refs = append(refs, bp.Rotation.ColdSigner.MTLSSecretRef)
+	if name := resources.BarkOperatorClientSecretName(dn); name != "" {
+		refs = append(refs, name)
 	}
 	return refs
 }

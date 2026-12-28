@@ -39,8 +39,8 @@ func predicateNode() *dingov1alpha1.DingoNode {
 
 // TestDingoNodePredicateIgnoresStatusOnlyUpdates pins the For watch filter:
 // the reconciler writes status on most passes, so a status-only update must
-// not enqueue the node again (issue #175). Spec, annotation, create and delete
-// events still do.
+// not enqueue the node again (issue #175). Spec, annotation, label, create and
+// delete events still do.
 func TestDingoNodePredicateIgnoresStatusOnlyUpdates(t *testing.T) {
 	p := dingoNodePredicate()
 
@@ -64,6 +64,13 @@ func TestDingoNodePredicateIgnoresStatusOnlyUpdates(t *testing.T) {
 		ObjectOld: predicateNode(),
 		ObjectNew: annotated,
 	}), "annotation change must enqueue")
+
+	labelled := predicateNode()
+	labelled.Labels = map[string]string{"tier": "archive"}
+	assert.True(t, p.Update(event.UpdateEvent{
+		ObjectOld: predicateNode(),
+		ObjectNew: labelled,
+	}), "label change can change the DingoClients that select the node")
 
 	assert.True(t, p.Create(event.CreateEvent{Object: predicateNode()}))
 	assert.True(t, p.Delete(event.DeleteEvent{Object: predicateNode()}))

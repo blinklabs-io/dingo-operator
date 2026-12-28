@@ -374,7 +374,7 @@ func ValidateAPIs(dn *dingov1alpha1.DingoNode) error {
 			}
 		}
 	}
-	return nil
+	return validateBarkTLS(dn)
 }
 
 func validateIngressPeers(

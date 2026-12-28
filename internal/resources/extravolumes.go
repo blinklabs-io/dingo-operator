@@ -45,6 +45,8 @@ var reservedVolumeNames = []string{
 	poolsConfigVolumeName,
 	signingAgentTLSVolume,
 	apiTLSVolume,
+	barkTLSVolume,
+	barkClientCAVolume,
 }
 
 // reservedMountPaths are the paths the operator mounts in the node or its
@@ -62,6 +64,8 @@ var reservedMountPaths = []string{
 	keysApprovalPath,
 	signingAgentTLSPath,
 	apiTLSPath,
+	barkTLSPath,
+	barkClientCAPath,
 }
 
 // imageMountPaths are paths of the Dingo image a mount must not replace: the
@@ -348,6 +352,13 @@ func checkProjection(
 // cold signer's key and client certificate and the signing agent's control
 // certificate, which only the operator reads.
 func checkSecretRef(dn *dingov1alpha1.DingoNode, name string) error {
+	if ref := BarkOperatorClientSecretName(dn); ref != "" && ref == name {
+		return fmt.Errorf(
+			"%s is the operator's Bark client certificate, which only the "+
+				"operator reads",
+			name,
+		)
+	}
 	bp := dn.Spec.BlockProducer
 	if bp == nil {
 		return nil
@@ -393,6 +404,7 @@ func checkConfigMapRef(dn *dingov1alpha1.DingoNode, name string) error {
 		TopologyConfigMapName(dn),
 		PoolsConfigMapName(dn),
 		KeysApprovalConfigMapName(dn),
+		BarkClientCAConfigMapName(dn),
 	}, name) {
 		return fmt.Errorf("%s is managed by the operator", name)
 	}

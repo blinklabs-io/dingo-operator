@@ -15,13 +15,14 @@ Module: `github.com/blinklabs-io/dingo-operator`.
 
 | Path | Purpose |
 |------|---------|
-| `api/v1alpha1/` | `DingoNode` CRD types, `+kubebuilder` markers, generated deepcopy |
+| `api/v1alpha1/` | `DingoNode` and `DingoClient` CRD types, `+kubebuilder` markers, generated deepcopy |
 | `cmd/dingo-operator/` | Manager entrypoint (leader election, metrics, health) |
 | `internal/controller/` | Reconciler: `dingonode_controller.go` (reconcile loop, status), `apply.go` (CreateOrUpdate upserts), `validate.go` (cross-field validation) |
 | `internal/resources/` | Pure builders for StatefulSet, Services, ConfigMap, PDB, NetworkPolicy, PodMonitor, ServiceAccount |
 | `internal/topology/` | Renders `topology.json` (in-cluster peering + external relays) |
 | `internal/forgestatus/` | Scrapes the node's Prometheus metrics for KES/opcert state |
 | `internal/onchain/` | Reads the authoritative on-chain opcert counter from the node over node-to-client local-state-query |
+| `internal/barkclient/` | Standard-library Connect client for the node's Bark services over mTLS |
 | `internal/version/` | ldflags-injected `Version`/`CommitHash` |
 | `config/` | Generated CRD (`crd/bases`), RBAC (`rbac`), samples |
 

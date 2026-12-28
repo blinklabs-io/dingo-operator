@@ -58,9 +58,9 @@ func ValidateSpecEnv(dn *dingov1alpha1.DingoNode) error {
 				i, e.Name,
 			)
 		}
-		if reserved[e.Name] ||
+		if !userAgentEnv(dn, e.Name) && (reserved[e.Name] ||
 			strings.HasPrefix(e.Name, cardanoEnvPrefix) ||
-			strings.HasPrefix(e.Name, blockfrostTLSEnvPrefix) {
+			strings.HasPrefix(e.Name, blockfrostTLSEnvPrefix)) {
 			return fmt.Errorf(
 				"spec.env[%d] (%s) is managed by the operator; set it with "+
 					"spec.environment or the matching spec field",
@@ -71,10 +71,29 @@ func ValidateSpecEnv(dn *dingov1alpha1.DingoNode) error {
 	return nil
 }
 
-// cardanoEnvPrefix is reserved whole: Dingo reads every setting under it as
-// well (envconfig.Process("cardano", ...)), so CARDANO_X aliases X. Every
-// setting a reference would carry has a name outside it.
+// cardanoEnvPrefix is reserved but for userAgentEnv: Dingo reads every setting
+// under it as well (envconfig.Process("cardano", ...)), so CARDANO_X aliases
+// X. Any other setting a reference would carry has a name outside it.
 const cardanoEnvPrefix = "CARDANO_"
+
+// userAgentEnv reports whether name, with or without the CARDANO_ prefix, is a
+// signing agent setting the operator neither renders nor reads on dn: one of a
+// single-pool node that signs through an agent. A pool list sets them per
+// pool. The other poolsManagedEnv names stay reserved on every node: they
+// decide which key or agent signs, which the forger fence must see, so a
+// Secret must not carry them.
+func userAgentEnv(dn *dingov1alpha1.DingoNode, name string) bool {
+	if !UsesSigningAgent(dn) || UsesPoolList(dn) {
+		return false
+	}
+	switch strings.TrimPrefix(name, cardanoEnvPrefix) {
+	case "SHELLEY_KES_AGENT_CA_FILE",
+		"SHELLEY_KES_AGENT_PROFILE",
+		"SHELLEY_KES_AGENT_SHARED":
+		return true
+	}
+	return false
+}
 
 // blockfrostTLSEnvPrefix names the Blockfrost TLS settings, whose values
 // blockfrostHostRefused parses.
@@ -167,6 +186,11 @@ func operatorEnvNames(dn *dingov1alpha1.DingoNode) map[string]bool {
 	names["TLS_KEY_FILE_PATH"] = true
 	names["DINGO_MIDNIGHT_ENABLED"] = true
 	names["DINGO_MIDNIGHT_SERVER_ENABLED"] = true
+	if UsesBarkTLS(dn) {
+		for _, name := range barkTLSManagedEnv {
+			names[name] = true
+		}
+	}
 	delete(names, "")
 	plain := *dn
 	plain.Spec.Env = nil

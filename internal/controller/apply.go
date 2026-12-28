@@ -181,8 +181,12 @@ func (r *DingoNodeReconciler) upsertStatefulSet(
 		// missing Secret alone does not count as a template change.
 		if keepTemplate && !sts.CreationTimestamp.IsZero() {
 			renderOpts.MountVoteKey = setsVoteKey(sts.Spec.Template)
-			// The agent client certificate checksum likewise: the held
-			// render records the pair the live pod loaded.
+		}
+		// The agent client certificate checksum likewise: the held render
+		// records the pair the live pod loaded. An image that reloads the
+		// pair keeps the live value, or its absence, on every update.
+		if !sts.CreationTimestamp.IsZero() &&
+			(keepTemplate || resources.ReloadsSigningAgentCert(dn)) {
 			renderOpts.SigningAgentCertChecksum = sts.Spec.Template.
 				Annotations[resources.SigningAgentCertChecksumAnnotation]
 		}

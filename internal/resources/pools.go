@@ -252,8 +252,10 @@ var poolsManagedEnv = func() []string {
 		"SHELLEY_KES_AGENT_CLIENT_CERT_FILE",
 		"SHELLEY_KES_AGENT_CLIENT_KEY_FILE",
 		"SHELLEY_KES_AGENT_SERVER_SPKI_SHA256",
+		"SHELLEY_KES_AGENT_CA_FILE",
 		"SHELLEY_KES_AGENT_PLAINTEXT",
 		"SHELLEY_KES_AGENT_PROFILE",
+		"SHELLEY_KES_AGENT_SHARED",
 	}
 	out := make([]string, 0, 2*len(names))
 	for _, n := range names {

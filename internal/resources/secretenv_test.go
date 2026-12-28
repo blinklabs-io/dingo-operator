@@ -169,6 +169,75 @@ func TestSpecEnvReservesEveryOperatorName(t *testing.T) {
 	}
 }
 
+// TestAgentEnvLeftToSinglePoolNodes pins that a single-pool agent node may set
+// the agent settings the operator does not manage, in spec.env as in
+// spec.environment, and that a pool list, which Dingo refuses beside them, may
+// set them in neither.
+func TestAgentEnvLeftToSinglePoolNodes(t *testing.T) {
+	t.Parallel()
+	agent := dingov1alpha1.SigningAgentSpec{Address: "a:1"}
+	single := func() *dingov1alpha1.DingoNode { return agentNode(agent) }
+	pools := func() *dingov1alpha1.DingoNode { return poolListNode(agent) }
+	for _, tc := range []struct {
+		setting    string
+		node       func() *dingov1alpha1.DingoNode
+		refusedEnv bool
+		// refusedEnvironment skips spec.environment when nil: its rules for
+		// the names the operator manages are tested with ValidateKeyEnv.
+		refusedEnvironment *bool
+	}{
+		{"SHELLEY_KES_AGENT_CA_FILE", single, false, new(false)},
+		{"SHELLEY_KES_AGENT_PROFILE", single, false, new(false)},
+		{"SHELLEY_KES_AGENT_SHARED", single, false, new(false)},
+		{"SHELLEY_KES_AGENT_CA_FILE", pools, true, new(true)},
+		{"SHELLEY_KES_AGENT_PROFILE", pools, true, new(true)},
+		{"SHELLEY_KES_AGENT_SHARED", pools, true, new(true)},
+		{"SHELLEY_KES_AGENT_SHARED", bpNode, true, nil},
+		// What selects the key or agent never comes from a Secret.
+		{"SHELLEY_KES_KEY", single, true, nil},
+		{"SHELLEY_VRF_KEY", single, true, nil},
+		{"SHELLEY_OPERATIONAL_CERTIFICATE", single, true, nil},
+		{"SHELLEY_KES_AGENT_ADDRESS", single, true, nil},
+		{"SHELLEY_KES_AGENT_ADDRESSES", single, true, nil},
+		{"SHELLEY_KES_AGENT_SERVER_SPKI_SHA256", single, true, nil},
+		{"SHELLEY_KES_AGENT_SOCKET", single, true, nil},
+	} {
+		for _, name := range []string{tc.setting, "CARDANO_" + tc.setting} {
+			dn := tc.node()
+			kind := "single pool"
+			if UsesPoolList(dn) {
+				kind = "pool list"
+			} else if !UsesSigningAgent(dn) {
+				kind = "local key"
+			}
+			t.Run(kind+" "+name, func(t *testing.T) {
+				t.Parallel()
+				dn.Spec.Env = []corev1.EnvVar{secretEnv(name)}
+				err := ValidateSpecEnv(dn)
+				if tc.refusedEnv {
+					require.ErrorContains(t, err, "is managed by the operator")
+				} else {
+					require.NoError(t, err)
+					assert.Contains(t, BuildEnv(dn, RenderOptions{
+						MountKeys: true,
+					}), dn.Spec.Env[0])
+				}
+				if tc.refusedEnvironment == nil {
+					return
+				}
+				plain := tc.node()
+				plain.Spec.Environment = map[string]string{name: "x"}
+				err = ValidateKeyEnv(plain)
+				if *tc.refusedEnvironment {
+					require.ErrorContains(t, err, name)
+				} else {
+					require.NoError(t, err)
+				}
+			})
+		}
+	}
+}
+
 func TestSpecEnvValueFromShape(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

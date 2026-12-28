@@ -39,7 +39,13 @@ var (
 )
 
 func addKnownTypes(scheme *runtime.Scheme) error {
-	scheme.AddKnownTypes(GroupVersion, &DingoNode{}, &DingoNodeList{})
+	scheme.AddKnownTypes(
+		GroupVersion,
+		&DingoNode{},
+		&DingoNodeList{},
+		&DingoClient{},
+		&DingoClientList{},
+	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 	return nil
 }

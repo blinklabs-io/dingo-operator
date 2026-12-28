@@ -58,7 +58,7 @@ func TestRefreshForgeStatusObservesPoolsOfAHeldTemplate(t *testing.T) {
 	)
 	r := poolReconciler(c)
 	opts := resources.RenderOptions{MountKeys: true, Replicas: 1}
-	keep, _, err := r.reconcilePoolKeys(ctx, dn, &opts)
+	keep, _, err := r.reconcilePoolKeys(ctx, dn, &opts, false)
 	require.NoError(t, err)
 	require.True(t, keep, "every bundle refused holds the template")
 	for _, p := range pools {

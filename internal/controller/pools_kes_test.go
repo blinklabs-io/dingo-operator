@@ -40,7 +40,7 @@ func TestReconcilePoolKeysChecksExpiryOfAnUnobservedPool(t *testing.T) {
 	)
 	opts := resources.RenderOptions{MountKeys: true, Replicas: 1}
 	_, _, err := poolReconciler(c).reconcilePoolKeys(
-		context.Background(), dn, &opts,
+		context.Background(), dn, &opts, false,
 	)
 	require.NoError(t, err)
 	b := poolStatus(dn, pools[1].id)
