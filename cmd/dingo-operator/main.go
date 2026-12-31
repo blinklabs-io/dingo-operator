@@ -155,6 +155,7 @@ func main() {
 		os.Exit(1)
 	}
 
+	certManager := certManagerInstalled(mgr)
 	reconciler := &controller.DingoNodeReconciler{
 		Client:        mgr.GetClient(),
 		APIReader:     mgr.GetAPIReader(),
@@ -164,6 +165,8 @@ func main() {
 		OnChain:       onchain.NewNtCFetcher(),
 		PodMonitorCRD: podMonitorInstalled(mgr),
 		PreStopSleep:  preStopSleep,
+
+		CertManagerCRD: certManager,
 
 		TipStallThreshold: tipStallThreshold,
 		WatchKeyBundles:   len(watchNamespaces) > 0,
@@ -175,6 +178,19 @@ func main() {
 			"unable to create controller",
 			"controller",
 			"DingoNode",
+		)
+		os.Exit(1)
+	}
+
+	if err := (&controller.DingoClientReconciler{
+		Client:         mgr.GetClient(),
+		CertManagerCRD: certManager,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(
+			err,
+			"unable to create controller",
+			"controller",
+			"DingoClient",
 		)
 		os.Exit(1)
 	}
@@ -203,6 +219,21 @@ func podMonitorInstalled(mgr ctrl.Manager) bool {
 	if err != nil {
 		setupLog.Info(
 			"PodMonitor CRD not detected; PodMonitor creation disabled",
+		)
+		return false
+	}
+	return true
+}
+
+// certManagerInstalled reports whether cert-manager's Certificate CRD is
+// present, so the operator requests certificates only when it can.
+func certManagerInstalled(mgr ctrl.Manager) bool {
+	gk := schema.GroupKind{Group: "cert-manager.io", Kind: "Certificate"}
+	_, err := mgr.GetRESTMapper().RESTMapping(gk, "v1")
+	if err != nil {
+		setupLog.Info(
+			"cert-manager Certificate CRD not detected; certificate " +
+				"requests disabled",
 		)
 		return false
 	}

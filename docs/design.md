@@ -6,8 +6,11 @@ single forger per pool. The [README](../README.md) covers installation and the
 
 ## Overview
 
-One CRD, `DingoNode` (`dingo.blinklabs.io/v1alpha1`), with `role: relay |
-blockProducer`. A single reconciler branches on role; block-producer-only
+Two CRDs (`dingo.blinklabs.io/v1alpha1`). `DingoClient` authorizes a client
+certificate on the nodes' Bark services (see
+[Bark TLS and DingoClient](#bark-tls-and-dingoclient-specapisbarktls)).
+`DingoNode` is a node, with `role: relay | blockProducer`. A single DingoNode
+reconciler branches on role; block-producer-only
 concerns (keys, rotation, HA) run behind dedicated internal paths. Each node is
 a StatefulSet (+ PVC) with a `dingo mithril sync` init container, headless +
 client Services, a topology ConfigMap, and — for block producers — a PDB and a
@@ -277,6 +280,104 @@ data volume's StatefulSet. It is in status, so it survives an operator restart.
   digest-pinned image with a parseable `capabilityVersion` applied to it sets
   the mark.
 
+## Bark TLS and DingoClient (`spec.apis.barkTLS`)
+
+`apis.barkTLS` serves Bark over TLS and authorizes its management services by
+verified client certificate. It needs the Bark port and an image that reads
+Bark's own key pair and the client common name lists (`MinBarkTLSVersion`).
+Dingo ignores variables it does not know, so an older image would leave every
+service open; an image whose version the operator cannot determine, or whose
+tag embeds a digest, is refused (`InvalidSpec`) rather than trusted.
+
+- Two CAs. `clusterCA` issues Bark's server certificate and the operator's
+  client certificate; with `issuerRef` (cert-manager installed) the operator
+  requests both as `Certificate`s it controls (`<node>-bark-tls`,
+  `<node>-bark-operator-client-tls`). `clientsCA` issues `DingoClient` and
+  dingoctl certificates. The operator validates every PEM block of each
+  `caBundle` (CERTIFICATE only, closed, parseable, nothing around them). One
+  bundle is mounted directly. Two are merged into the
+  `<node>-bark-client-ca` ConfigMap, encoded anew from the parsed certificates
+  so no other byte of a bundle reaches it; a `caBundle` that names that
+  ConfigMap is refused. A bundle that is missing or invalid sets
+  `BarkTLSValid=False` and `Degraded`, emits an Event, holds the pod template
+  and leaves the merged ConfigMap as it was. The template is held the same
+  way while the server `Certificate` that `issuerRef` requests has not been
+  issued, so a running pod is not rolled onto a Secret that does not exist
+  yet. A changed `serverSecretRef` waits for `Ready=True` at the
+  `Certificate`'s current generation, since `status.revision` counts issuances
+  into the previous Secret; renewals into the Secret the live template already
+  mounts never hold it. The merged ConfigMap and the `Certificate`s are
+  removed only once the template that no longer needs them is applied, so a pod
+  restarted on a held or fenced template still finds them. A ConfigMap or `Certificate` of a managed name that the node does not
+  control is refused, never overwritten.
+- `clusterCA.issuerRef` without `clusterCA.caBundle` is refused while any
+  service is protected, unless `operatorClient.clientCertSecretRef` names
+  another certificate: Bark would mount `clientsCA` alone and reject the
+  operator's own.
+- `lifecycleEnabled` and `eventPublishEnabled` are refused without a client CA
+  bundle: over server-only TLS no caller is identified, and anyone who reaches
+  the port could stop the node or publish events. Without a bundle the other
+  services are guarded by the Bark NetworkPolicy grant alone.
+- Server names. The requested server certificate lists the client Service and
+  each pod. `extraDNSNames` and `extraIPAddresses` add names for clients outside
+  the cluster, such as `127.0.0.1` through a port-forward; a client can instead
+  verify against the Service name (`dingoctl --server-name` on import).
+- The CAs separate issuance, not authority. Dingo puts both bundles in one
+  client pool and authorizes by common name or fingerprint, so it cannot tell
+  which CA signed a certificate: anyone who can issue from `clientsCA` can
+  issue the operator's common name. `DingoClient` names starting `system:`
+  are refused, and a client that takes a node's operator common name is not
+  rendered on it, but the clients CA must still be trusted not to issue that
+  name.
+- One space of common names per client CA. Nodes that trust the same client CA,
+  in any namespace, share its common names, `operatorClient.commonName`
+  included: a certificate issued for one name is accepted wherever that name is
+  listed. A `DingoClient` therefore defaults to `<namespace>/<name>` (at most 64
+  characters, else `InvalidSpec` asks for an explicit `commonName`). One that
+  takes the operator's common name on any `barkTLS` node of its namespace,
+  selected or not, is `Ready=False` with `OperatorCommonNameConflict`: no
+  `Certificate` is requested, and one it controls is deleted. cert-manager keeps
+  the issued Secret by default, and deleting the `Certificate` does not revoke
+  it. `status.matchedNodes` still lists the nodes whose own operator name
+  differs, since they render the client. The operator cannot see a collision
+  with a node of another namespace.
+- A common name must not contain `$`. The kubelet expands `$(NAME)` in
+  environment values, so such a name could copy one service's list into
+  another's.
+- Fail-closed lists. Dingo serves a service whose name and fingerprint lists
+  are both empty to anonymous callers. Every protected service (`database`,
+  plus `lifecycle` and `eventPublish` when enabled, unless `protectServices`
+  says otherwise) always lists the operator's common name
+  (`system:dingo-operator` by default), so deleting the last `DingoClient`
+  revokes access without opening the service. Nothing of `barkTLS` renders,
+  the service toggles included, until the reconcile has resolved it. The
+  variables it renders are refused in `spec.environment`, under their own
+  names and their `CARDANO_` aliases, which Dingo reads first.
+- `DingoClient` aggregation. The DingoNode reconciler lists the namespace's
+  `DingoClient`s and renders, per protected service, the sorted, deduplicated
+  names and normalized fingerprints of those that select the node by
+  `nodeRefs` or `nodeSelector` (node labels with the operator's labels over
+  them). A failed list fails the reconcile rather than render no clients. The
+  DingoClient reconciler reports `status.matchedNodes` from the same function
+  and, with `certManager`, requests the client's certificate. A `Certificate`
+  that cannot be applied is `Ready=False` with `CertificateError`. A label
+  change on a node reconciles it, since it can change which clients select it.
+- Rolls. Dingo reads the lists at startup, so a `DingoClient` change rolls
+  each selected pod, paced like any template change. The key pair and client
+  CA are mounted as whole directories, never with `subPath`, and are not
+  checksummed into the template: Dingo reloads both in place when the kubelet
+  swaps a renewed Secret or ConfigMap.
+- Operator to Bark. `internal/barkclient` is a standard-library Connect
+  client over mTLS (HTTP/2, TLS 1.2 or later, no system roots).
+  `BarkClientForNode` reads the operator's client Secret and the cluster CA
+  on demand through the uncached reader, and dials `<node>.<ns>.svc`. The
+  operator pod then needs the Bark NetworkPolicy grant. No reconcile path dials
+  Bark yet.
+- Secrets. As for key bundles, no Secret is cached and the manager role has
+  no Secret rule: every CA bundle Secret and the operator's client Secret are
+  read through the APIReader and listed in `keyBundleRefs` for the opt-in
+  metadata watch, and the deployment grants `get` on them.
+
 ## OpCert rotation state machine (block producers)
 
 `rotation.mode`: `MonitorOnly` (status/events only), `Assisted` (see below), or
@@ -392,7 +493,12 @@ contract is:
   pair is hashed (`tls.crt` and `tls.key` only) into its own pod annotation,
   `dingo.blinklabs.io/signing-agent-cert-checksum`, so a renewal rolls the pod
   without touching the keys checksum that forger provenance compares against
-  the keys Secret; a held template carries the live value forward.
+  the keys Secret; a held template carries the live value forward. So does
+  every render for an image that rereads the pair for each new agent session
+  (`resources.ReloadsSigningAgentCert`, the same release as Bark TLS): the live
+  annotation, or its absence, stays as it is, so neither a renewal nor an
+  operator upgrade rolls the pod, and pacing sees no certificate change. An
+  image whose version is unknown keeps rolling.
   `validateSpec` refuses the agent on a canonical image older than
   `resources.MinSigningAgentMinor`, which must track the first Dingo release
   that reads `CARDANO_SHELLEY_KES_AGENT_ADDRESS`. An agent
@@ -866,8 +972,8 @@ everything below applies only when `pools` is set (`resources.UsesPoolList`).
   mode is always in-place, with or without `rotation.reloadInPlace`, and has
   none of the single-pool counter-confirmation and timeout-roll machinery (`decideKeysRollout`): the
   node-level `keys-static-checksum` and `keys-counter` annotations are not
-  written. The agent client certificate checksum and its hold behave as for
-  one pool.
+  written. The agent client certificate checksum, its carry-forward on images
+  that reload the pair, and its hold behave as for one pool.
 - Rotation. `Auto` runs `autoRotatePools` (`rotate.go`): per pool, due from
   its own `status.pools[].kes` (`RemainingPeriods <= renewBeforePeriods`, KES
   observed), counter from its own `onChainCounter` (fresh, as for one pool),

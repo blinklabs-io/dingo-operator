@@ -555,8 +555,9 @@ type SigningAgentSpec struct {
 	// ClientCertSecretRef names a Secret in the DingoNode's namespace holding
 	// tls.crt and tls.key, the node's TLS client certificate and key for the
 	// agent. Both files are mounted read-only into the node. Requires TLS.
-	// Dingo reads them at startup, so the operator rolls the pod when either
-	// changes.
+	// Dingo v0.104.0 and later reads a renewed pair in place. On an older
+	// image, or one whose version is unknown, the operator rolls the pod when
+	// either changes.
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	// +optional
@@ -716,6 +717,140 @@ type APISpec struct {
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	// +optional
 	UTxORPCTLSSecretRef string `json:"utxorpcTLSSecretRef,omitempty"`
+	// BarkTLS serves Bark over TLS and, with a client CA, authorizes its
+	// management services by verified client certificate. Requires the Bark
+	// port and a Dingo image of v0.104.0 or later; a digest-pinned image must
+	// declare image.capabilityVersion.
+	// +optional
+	BarkTLS *BarkTLSSpec `json:"barkTLS,omitempty"`
+}
+
+// BarkProtectedService names a Bark service that admits only authorized
+// client certificates.
+// +kubebuilder:validation:Enum=database;lifecycle;eventPublish
+type BarkProtectedService string
+
+const (
+	BarkServiceDatabase     BarkProtectedService = "database"
+	BarkServiceLifecycle    BarkProtectedService = "lifecycle"
+	BarkServiceEventPublish BarkProtectedService = "eventPublish"
+)
+
+// CertManagerIssuerRef names a cert-manager Issuer or ClusterIssuer.
+type CertManagerIssuerRef struct {
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+	// +kubebuilder:validation:Enum=Issuer;ClusterIssuer
+	// +kubebuilder:default=ClusterIssuer
+	// +optional
+	Kind string `json:"kind,omitempty"`
+	// +kubebuilder:default=cert-manager.io
+	// +optional
+	Group string `json:"group,omitempty"`
+}
+
+// CABundleRef names a PEM CA bundle in a ConfigMap or a Secret of the
+// DingoNode's namespace.
+// +kubebuilder:validation:XValidation:rule="has(self.configMapName) != has(self.secretName)",message="set exactly one of configMapName or secretName"
+type CABundleRef struct {
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	ConfigMapName string `json:"configMapName,omitempty"`
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	SecretName string `json:"secretName,omitempty"`
+	// Key holds the bundle. Defaults to ca.crt.
+	// +optional
+	Key string `json:"key,omitempty"`
+}
+
+// BarkCASpec is one certificate authority Bark trusts for client
+// certificates.
+type BarkCASpec struct {
+	// IssuerRef issues certificates from this CA. On clusterCA it has the
+	// operator request Bark's server certificate and its own client
+	// certificate from cert-manager.
+	// +optional
+	IssuerRef *CertManagerIssuerRef `json:"issuerRef,omitempty"`
+	// CABundle is the CA's public certificate bundle.
+	// +optional
+	CABundle *CABundleRef `json:"caBundle,omitempty"`
+}
+
+// BarkOperatorClientSpec is the identity the operator presents to Bark.
+type BarkOperatorClientSpec struct {
+	// CommonName is authorized on every protected service and is the common
+	// name of the operator's client certificate. Defaults to
+	// system:dingo-operator. No DingoClient of the namespace may use it.
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^[^,$\s]([^,$\r\n]*[^,$\s])?$`
+	// +optional
+	CommonName string `json:"commonName,omitempty"`
+	// ClientCertSecretRef names a TLS Secret (tls.crt, tls.key and an
+	// optional ca.crt) the operator presents when it calls Bark. Without it
+	// and with clusterCA.issuerRef, the operator requests
+	// <node>-bark-operator-client-tls from cert-manager.
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	ClientCertSecretRef string `json:"clientCertSecretRef,omitempty"`
+}
+
+// BarkTLSSpec configures Bark's TLS listener and client authorization.
+//
+// Dingo admits a protected service's callers by client certificate common
+// name or fingerprint and cannot tell which CA verified the certificate, so
+// clusterCA and clientsCA keep issuance apart, not authority: either CA can
+// sign for any name. The operator's common name is always authorized on a
+// protected service, so the service never falls open to anonymous callers
+// when no DingoClient matches.
+// +kubebuilder:validation:XValidation:rule="!has(self.eventPublishEnabled) || !self.eventPublishEnabled || (has(self.eventEnabled) && self.eventEnabled)",message="eventPublishEnabled requires eventEnabled"
+type BarkTLSSpec struct {
+	// ServerSecretRef names the TLS Secret (tls.crt, tls.key) Bark serves.
+	// Required unless clusterCA.issuerRef is set, which defaults it to
+	// <node>-bark-tls.
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	ServerSecretRef string `json:"serverSecretRef,omitempty"`
+	// ExtraDNSNames adds DNS names to the server certificate requested with
+	// clusterCA.issuerRef, for clients that dial Bark by a name other than
+	// its in-cluster ones. Wildcards are refused.
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MaxLength=253
+	// +optional
+	ExtraDNSNames []string `json:"extraDNSNames,omitempty"`
+	// ExtraIPAddresses adds IP addresses to the same certificate, such as
+	// 127.0.0.1 for a port-forward.
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MaxLength=45
+	// +optional
+	ExtraIPAddresses []string `json:"extraIPAddresses,omitempty"`
+	// ClusterCA issues the server certificate and the operator's client
+	// certificate.
+	// +optional
+	ClusterCA *BarkCASpec `json:"clusterCA,omitempty"`
+	// ClientsCA issues DingoClient and dingoctl client certificates.
+	// +optional
+	ClientsCA *BarkCASpec `json:"clientsCA,omitempty"`
+	// LifecycleEnabled serves the lifecycle service (stop, restart). Requires
+	// a client CA bundle.
+	// +optional
+	LifecycleEnabled bool `json:"lifecycleEnabled,omitempty"`
+	// +optional
+	EventEnabled bool `json:"eventEnabled,omitempty"`
+	// EventPublishEnabled lets callers publish events. Requires eventEnabled
+	// and a client CA bundle.
+	// +optional
+	EventPublishEnabled bool `json:"eventPublishEnabled,omitempty"`
+	// ProtectServices lists the services that require an authorized client
+	// certificate, and requires a client CA bundle. Unset, a client CA bundle
+	// protects database, plus lifecycle and eventPublish when enabled.
+	// +listType=set
+	// +optional
+	ProtectServices []BarkProtectedService `json:"protectServices,omitempty"`
+	// +optional
+	OperatorClient *BarkOperatorClientSpec `json:"operatorClient,omitempty"`
 }
 
 // TracingSpec configures OpenTelemetry trace export from the managed node.
@@ -1005,7 +1140,9 @@ type DingoNodeSpec struct {
 	// because it cannot see a referenced value: anything under CARDANO_
 	// (Dingo reads every setting there too), the managed ports, storage mode,
 	// run mode, API ports, hosts and TLS settings, pool and signing agent
-	// keys, and history expiry, among others. The error names the variable.
+	// keys, and history expiry, among others. The error names the variable. A
+	// single-pool node with a signingAgent may set SHELLEY_KES_AGENT_CA_FILE,
+	// _PROFILE and _SHARED, with or without CARDANO_.
 	// A name also in environment is refused. A Blockfrost auth token given
 	// here counts as set. Kubernetes reads the values when the pod starts, so
 	// a changed Secret takes effect on the next restart. The Mithril

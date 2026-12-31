@@ -1128,6 +1128,180 @@ spec:
                           x-kubernetes-map-type: atomic
                       type: object
                     type: array
+                  barkTLS:
+                    description: |-
+                      BarkTLS serves Bark over TLS and, with a client CA, authorizes its
+                      management services by verified client certificate. Requires the Bark
+                      port and a Dingo image of v0.104.0 or later; a digest-pinned image must
+                      declare image.capabilityVersion.
+                    properties:
+                      clientsCA:
+                        description: ClientsCA issues DingoClient and dingoctl client
+                          certificates.
+                        properties:
+                          caBundle:
+                            description: CABundle is the CA's public certificate bundle.
+                            properties:
+                              configMapName:
+                                maxLength: 253
+                                type: string
+                              key:
+                                description: Key holds the bundle. Defaults to ca.crt.
+                                type: string
+                              secretName:
+                                maxLength: 253
+                                type: string
+                            type: object
+                            x-kubernetes-validations:
+                            - message: set exactly one of configMapName or secretName
+                              rule: has(self.configMapName) != has(self.secretName)
+                          issuerRef:
+                            description: |-
+                              IssuerRef issues certificates from this CA. On clusterCA it has the
+                              operator request Bark's server certificate and its own client
+                              certificate from cert-manager.
+                            properties:
+                              group:
+                                default: cert-manager.io
+                                type: string
+                              kind:
+                                default: ClusterIssuer
+                                enum:
+                                - Issuer
+                                - ClusterIssuer
+                                type: string
+                              name:
+                                minLength: 1
+                                type: string
+                            required:
+                            - name
+                            type: object
+                        type: object
+                      clusterCA:
+                        description: |-
+                          ClusterCA issues the server certificate and the operator's client
+                          certificate.
+                        properties:
+                          caBundle:
+                            description: CABundle is the CA's public certificate bundle.
+                            properties:
+                              configMapName:
+                                maxLength: 253
+                                type: string
+                              key:
+                                description: Key holds the bundle. Defaults to ca.crt.
+                                type: string
+                              secretName:
+                                maxLength: 253
+                                type: string
+                            type: object
+                            x-kubernetes-validations:
+                            - message: set exactly one of configMapName or secretName
+                              rule: has(self.configMapName) != has(self.secretName)
+                          issuerRef:
+                            description: |-
+                              IssuerRef issues certificates from this CA. On clusterCA it has the
+                              operator request Bark's server certificate and its own client
+                              certificate from cert-manager.
+                            properties:
+                              group:
+                                default: cert-manager.io
+                                type: string
+                              kind:
+                                default: ClusterIssuer
+                                enum:
+                                - Issuer
+                                - ClusterIssuer
+                                type: string
+                              name:
+                                minLength: 1
+                                type: string
+                            required:
+                            - name
+                            type: object
+                        type: object
+                      eventEnabled:
+                        type: boolean
+                      eventPublishEnabled:
+                        description: |-
+                          EventPublishEnabled lets callers publish events. Requires eventEnabled
+                          and a client CA bundle.
+                        type: boolean
+                      extraDNSNames:
+                        description: |-
+                          ExtraDNSNames adds DNS names to the server certificate requested with
+                          clusterCA.issuerRef, for clients that dial Bark by a name other than
+                          its in-cluster ones. Wildcards are refused.
+                        items:
+                          maxLength: 253
+                          type: string
+                        maxItems: 32
+                        type: array
+                        x-kubernetes-list-type: set
+                      extraIPAddresses:
+                        description: |-
+                          ExtraIPAddresses adds IP addresses to the same certificate, such as
+                          127.0.0.1 for a port-forward.
+                        items:
+                          maxLength: 45
+                          type: string
+                        maxItems: 32
+                        type: array
+                        x-kubernetes-list-type: set
+                      lifecycleEnabled:
+                        description: |-
+                          LifecycleEnabled serves the lifecycle service (stop, restart). Requires
+                          a client CA bundle.
+                        type: boolean
+                      operatorClient:
+                        description: BarkOperatorClientSpec is the identity the operator
+                          presents to Bark.
+                        properties:
+                          clientCertSecretRef:
+                            description: |-
+                              ClientCertSecretRef names a TLS Secret (tls.crt, tls.key and an
+                              optional ca.crt) the operator presents when it calls Bark. Without it
+                              and with clusterCA.issuerRef, the operator requests
+                              <node>-bark-operator-client-tls from cert-manager.
+                            maxLength: 253
+                            type: string
+                          commonName:
+                            description: |-
+                              CommonName is authorized on every protected service and is the common
+                              name of the operator's client certificate. Defaults to
+                              system:dingo-operator. No DingoClient of the namespace may use it.
+                            maxLength: 64
+                            pattern: ^[^,$\s]([^,$\r\n]*[^,$\s])?$
+                            type: string
+                        type: object
+                      protectServices:
+                        description: |-
+                          ProtectServices lists the services that require an authorized client
+                          certificate, and requires a client CA bundle. Unset, a client CA bundle
+                          protects database, plus lifecycle and eventPublish when enabled.
+                        items:
+                          description: |-
+                            BarkProtectedService names a Bark service that admits only authorized
+                            client certificates.
+                          enum:
+                          - database
+                          - lifecycle
+                          - eventPublish
+                          type: string
+                        type: array
+                        x-kubernetes-list-type: set
+                      serverSecretRef:
+                        description: |-
+                          ServerSecretRef names the TLS Secret (tls.crt, tls.key) Bark serves.
+                          Required unless clusterCA.issuerRef is set, which defaults it to
+                          <node>-bark-tls.
+                        maxLength: 253
+                        type: string
+                    type: object
+                    x-kubernetes-validations:
+                    - message: eventPublishEnabled requires eventEnabled
+                      rule: '!has(self.eventPublishEnabled) || !self.eventPublishEnabled
+                        || (has(self.eventEnabled) && self.eventEnabled)'
                   blockfrost:
                     description: Blockfrost is the listener port; zero disables it.
                     format: int32
@@ -1622,8 +1796,9 @@ spec:
                           ClientCertSecretRef names a Secret in the DingoNode's namespace holding
                           tls.crt and tls.key, the node's TLS client certificate and key for the
                           agent. Both files are mounted read-only into the node. Requires TLS.
-                          Dingo reads them at startup, so the operator rolls the pod when either
-                          changes.
+                          Dingo v0.104.0 and later reads a renewed pair in place. On an older
+                          image, or one whose version is unknown, the operator rolls the pod when
+                          either changes.
                         maxLength: 253
                         pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                         type: string
@@ -1717,7 +1892,9 @@ spec:
                   because it cannot see a referenced value: anything under CARDANO_
                   (Dingo reads every setting there too), the managed ports, storage mode,
                   run mode, API ports, hosts and TLS settings, pool and signing agent
-                  keys, and history expiry, among others. The error names the variable.
+                  keys, and history expiry, among others. The error names the variable. A
+                  single-pool node with a signingAgent may set SHELLEY_KES_AGENT_CA_FILE,
+                  _PROFILE and _SHARED, with or without CARDANO_.
                   A name also in environment is refused. A Blockfrost auth token given
                   here counts as set. Kubernetes reads the values when the pod starts, so
                   a changed Secret takes effect on the next restart. The Mithril

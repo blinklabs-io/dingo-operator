@@ -64,7 +64,7 @@ func (m *poolListMove) apply() appsv1.StatefulSet {
 	opts := resources.RenderOptions{
 		MountKeys: true, Replicas: desiredReplicas(m.dn),
 	}
-	keep, _, err := m.r.reconcilePoolKeys(m.t.Context(), m.dn, &opts)
+	keep, _, err := m.r.reconcilePoolKeys(m.t.Context(), m.dn, &opts, false)
 	require.NoError(m.t, err)
 	require.False(m.t, keep)
 	_, err = m.r.upsertStatefulSet(m.t.Context(), m.dn, opts, false)
@@ -267,7 +267,7 @@ func (m *poolListMove) writePoolsOnly() {
 	opts := resources.RenderOptions{
 		MountKeys: true, Replicas: desiredReplicas(m.dn),
 	}
-	keep, _, err := m.r.reconcilePoolKeys(m.t.Context(), m.dn, &opts)
+	keep, _, err := m.r.reconcilePoolKeys(m.t.Context(), m.dn, &opts, false)
 	require.NoError(m.t, err)
 	require.False(m.t, keep)
 }

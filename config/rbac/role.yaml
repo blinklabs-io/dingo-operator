@@ -75,9 +75,9 @@ rules:
   verbs:
   - create
 - apiGroups:
-  - dingo.blinklabs.io
+  - cert-manager.io
   resources:
-  - dingonodes
+  - certificates
   verbs:
   - create
   - delete
@@ -89,17 +89,39 @@ rules:
 - apiGroups:
   - dingo.blinklabs.io
   resources:
+  - dingoclients
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - dingo.blinklabs.io
+  resources:
+  - dingoclients/finalizers
   - dingonodes/finalizers
   verbs:
   - update
 - apiGroups:
   - dingo.blinklabs.io
   resources:
+  - dingoclients/status
   - dingonodes/status
   verbs:
   - get
   - patch
   - update
+- apiGroups:
+  - dingo.blinklabs.io
+  resources:
+  - dingonodes
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
 - apiGroups:
   - events.k8s.io
   resources:

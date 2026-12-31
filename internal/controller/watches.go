@@ -19,6 +19,7 @@ import (
 	"slices"
 
 	dingov1alpha1 "github.com/blinklabs-io/dingo-operator/api/v1alpha1"
+	"github.com/blinklabs-io/dingo-operator/internal/resources"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -48,8 +49,34 @@ func (r *DingoNodeReconciler) dingoNodesForConfigMap(
 	return r.referrers(ctx, obj.GetNamespace(), func(
 		dn *dingov1alpha1.DingoNode,
 	) bool {
-		return dn.Spec.ConfigRef == obj.GetName() ||
-			dn.Spec.Topology.PeerSnapshotRef == obj.GetName()
+		if dn.Spec.ConfigRef == obj.GetName() ||
+			dn.Spec.Topology.PeerSnapshotRef == obj.GetName() {
+			return true
+		}
+		for _, ref := range resources.BarkCABundles(dn) {
+			if ref.ConfigMapName == obj.GetName() {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// dingoNodesForDingoClient enqueues every DingoNode the DingoClient selects.
+// On an update the old and the new object are both mapped, so a node it
+// stops selecting is enqueued too.
+func (r *DingoNodeReconciler) dingoNodesForDingoClient(
+	ctx context.Context,
+	obj client.Object,
+) []ctrl.Request {
+	dc, ok := obj.(*dingov1alpha1.DingoClient)
+	if !ok {
+		return nil
+	}
+	return r.referrers(ctx, obj.GetNamespace(), func(
+		dn *dingov1alpha1.DingoNode,
+	) bool {
+		return resources.UsesBarkTLS(dn) && resources.DingoClientSelects(dc, dn)
 	})
 }
 

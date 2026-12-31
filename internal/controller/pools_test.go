@@ -300,7 +300,9 @@ func TestValidateSpecPoolListRefusesSinglePoolEnv(t *testing.T) {
 		"SHELLEY_KES_AGENT_CLIENT_CERT_FILE",
 		"SHELLEY_KES_AGENT_CLIENT_KEY_FILE",
 		"SHELLEY_KES_AGENT_SERVER_SPKI_SHA256",
+		"SHELLEY_KES_AGENT_CA_FILE",
 		"SHELLEY_KES_AGENT_PLAINTEXT", "SHELLEY_KES_AGENT_PROFILE",
+		"SHELLEY_KES_AGENT_SHARED",
 	} {
 		for _, variant := range []string{"CARDANO_" + name, name} {
 			t.Run(variant, func(t *testing.T) {
@@ -351,7 +353,7 @@ func TestReconcilePoolKeysRendersEveryAcceptedPool(t *testing.T) {
 	r := poolReconciler(c)
 
 	opts := resources.RenderOptions{MountKeys: true, Replicas: 1}
-	keep, _, err := r.reconcilePoolKeys(ctx, dn, &opts)
+	keep, _, err := r.reconcilePoolKeys(ctx, dn, &opts, false)
 	require.NoError(t, err)
 	assert.False(t, keep)
 
@@ -420,7 +422,7 @@ func TestReconcilePoolKeysRemovesTheApprovalConfigMap(t *testing.T) {
 	r := poolReconciler(c)
 
 	opts := resources.RenderOptions{MountKeys: true, Replicas: 1}
-	_, _, err := r.reconcilePoolKeys(ctx, dn, &opts)
+	_, _, err := r.reconcilePoolKeys(ctx, dn, &opts, false)
 	require.NoError(t, err)
 	requireNoKeysApproval(t, c, dn)
 }
@@ -453,7 +455,7 @@ func TestReconcilePoolKeysMonitorOnlyKeepsLiveBundles(t *testing.T) {
 	r := poolReconciler(c)
 
 	initial := resources.RenderOptions{MountKeys: true, Replicas: 1}
-	keep, _, err := r.reconcilePoolKeys(ctx, dn, &initial)
+	keep, _, err := r.reconcilePoolKeys(ctx, dn, &initial, false)
 	require.NoError(t, err)
 	require.False(t, keep)
 	require.NoError(t, c.Create(ctx, resources.BuildStatefulSet(dn, initial)))
@@ -467,7 +469,7 @@ func TestReconcilePoolKeysMonitorOnlyKeepsLiveBundles(t *testing.T) {
 	require.NoError(t, c.Update(ctx, secret))
 
 	observed := resources.RenderOptions{MountKeys: true, Replicas: 1}
-	keep, message, err := r.reconcilePoolKeys(ctx, dn, &observed)
+	keep, message, err := r.reconcilePoolKeys(ctx, dn, &observed, false)
 	require.NoError(t, err)
 	assert.True(t, keep)
 	assert.Equal(t, monitorOnlyHeldMessage, message)
@@ -489,7 +491,7 @@ func TestReconcilePoolKeysMonitorOnlyClearsPendingOpCert(t *testing.T) {
 	r := poolReconciler(c)
 
 	initial := resources.RenderOptions{MountKeys: true, Replicas: 1}
-	keep, _, err := r.reconcilePoolKeys(ctx, dn, &initial)
+	keep, _, err := r.reconcilePoolKeys(ctx, dn, &initial, false)
 	require.NoError(t, err)
 	require.False(t, keep)
 	require.NoError(t, c.Create(ctx, resources.BuildStatefulSet(dn, initial)))
@@ -503,7 +505,7 @@ func TestReconcilePoolKeysMonitorOnlyClearsPendingOpCert(t *testing.T) {
 	require.NoError(t, c.Update(ctx, secret))
 
 	pending := resources.RenderOptions{MountKeys: true, Replicas: 1}
-	keep, _, err = r.reconcilePoolKeys(ctx, dn, &pending)
+	keep, _, err = r.reconcilePoolKeys(ctx, dn, &pending, false)
 	require.NoError(t, err)
 	require.False(t, keep)
 	assert.Equal(t, initial.KeysChecksum, pending.KeysChecksum,
@@ -513,7 +515,7 @@ func TestReconcilePoolKeysMonitorOnlyClearsPendingOpCert(t *testing.T) {
 
 	dn.Spec.BlockProducer.Rotation.Mode = dingov1alpha1.RotationModeMonitorOnly
 	observed := resources.RenderOptions{MountKeys: true, Replicas: 1}
-	keep, _, err = r.reconcilePoolKeys(ctx, dn, &observed)
+	keep, _, err = r.reconcilePoolKeys(ctx, dn, &observed, false)
 	require.NoError(t, err)
 	assert.False(t, keep, "an opcert-only observation does not roll the pod")
 	requireNoKeysApproval(t, c, dn)
@@ -529,7 +531,7 @@ func TestReconcilePoolKeysMonitorOnlyInitializesKeylessTemplate(t *testing.T) {
 	r := poolReconciler(c)
 
 	empty := resources.RenderOptions{MountKeys: true, Replicas: 1}
-	keep, _, err := r.reconcilePoolKeys(ctx, dn, &empty)
+	keep, _, err := r.reconcilePoolKeys(ctx, dn, &empty, false)
 	require.NoError(t, err)
 	require.True(t, keep)
 	require.NoError(t, c.Create(ctx, resources.BuildStatefulSet(dn, empty)))
@@ -538,7 +540,7 @@ func TestReconcilePoolKeysMonitorOnlyInitializesKeylessTemplate(t *testing.T) {
 	}
 
 	initialized := resources.RenderOptions{MountKeys: true, Replicas: 1}
-	keep, _, err = r.reconcilePoolKeys(ctx, dn, &initialized)
+	keep, _, err = r.reconcilePoolKeys(ctx, dn, &initialized, false)
 	require.NoError(t, err)
 	assert.False(t, keep)
 	assert.NotEmpty(t, initialized.KeysChecksum)
@@ -558,7 +560,7 @@ func TestReconcilePoolKeysBindsEachOpCertToItsPool(t *testing.T) {
 	r := poolReconciler(c)
 
 	opts := resources.RenderOptions{MountKeys: true, Replicas: 1}
-	keep, _, err := r.reconcilePoolKeys(ctx, dn, &opts)
+	keep, _, err := r.reconcilePoolKeys(ctx, dn, &opts, false)
 	require.NoError(t, err)
 	assert.False(t, keep)
 	require.Len(t, opts.Pools, 1)
@@ -602,7 +604,7 @@ func TestReconcilePoolKeysDropsABadPool(t *testing.T) {
 			c := conflictClient(t, objs...)
 			r := poolReconciler(c)
 			opts := resources.RenderOptions{MountKeys: true, Replicas: 1}
-			keep, _, err := r.reconcilePoolKeys(ctx, dn, &opts)
+			keep, _, err := r.reconcilePoolKeys(ctx, dn, &opts, false)
 			require.NoError(t, err)
 			assert.False(t, keep, "the other pools keep forging")
 
@@ -657,7 +659,7 @@ func TestReconcilePoolKeysRefusesTheNodeWhenEveryPoolIsBad(t *testing.T) {
 
 	r := poolReconciler(c)
 	opts := resources.RenderOptions{MountKeys: true, Replicas: 1}
-	keep, msg, err := r.reconcilePoolKeys(ctx, dn, &opts)
+	keep, msg, err := r.reconcilePoolKeys(ctx, dn, &opts, false)
 	require.NoError(t, err)
 	assert.True(t, keep, "the live template is kept")
 	assert.Equal(t, templateHeldMessage, msg)
@@ -699,7 +701,9 @@ func TestPoolsKeysChecksum(t *testing.T) {
 		}
 		c := conflictClient(t, objs...)
 		opts := resources.RenderOptions{MountKeys: true, Replicas: 1}
-		keep, _, err := poolReconciler(c).reconcilePoolKeys(ctx, dn, &opts)
+		keep, _, err := poolReconciler(c).reconcilePoolKeys(
+			ctx, dn, &opts, false,
+		)
 		require.NoError(t, err)
 		require.False(t, keep)
 		return opts.KeysChecksum
@@ -1020,7 +1024,7 @@ func TestReconcilePoolKeysEnforcesEachPoolsOwnFloor(t *testing.T) {
 	)
 	r := poolReconciler(c)
 	opts := resources.RenderOptions{MountKeys: true, Replicas: 1}
-	_, _, err := r.reconcilePoolKeys(ctx, dn, &opts)
+	_, _, err := r.reconcilePoolKeys(ctx, dn, &opts, false)
 	require.NoError(t, err)
 	assert.True(t, poolStatus(dn, pools[0].id).KeysValid)
 	b := poolStatus(dn, pools[1].id)
@@ -1045,7 +1049,7 @@ func TestReconcilePoolKeysRefusedPoolsKeepNoApproval(t *testing.T) {
 	r := poolReconciler(c)
 
 	opts := resources.RenderOptions{MountKeys: true, Replicas: 1}
-	keep, _, err := r.reconcilePoolKeys(ctx, dn, &opts)
+	keep, _, err := r.reconcilePoolKeys(ctx, dn, &opts, false)
 	require.NoError(t, err)
 	require.True(t, keep, "every pool is refused, so the template is held")
 	requireNoKeysApproval(t, c, dn)

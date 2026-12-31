@@ -125,6 +125,9 @@ type DingoNodeReconciler struct {
 	// counter validation falls back to the operator's own last accepted counter.
 	OnChain       onchain.Fetcher
 	PodMonitorCRD bool // whether the PodMonitor CRD is installed
+	// CertManagerCRD reports that cert-manager's Certificate CRD is
+	// installed, which apis.barkTLS.clusterCA.issuerRef needs.
+	CertManagerCRD bool
 	// PreStopSleep reports that the API server keeps the native preStop sleep
 	// action, which the connection drain delay is rendered as.
 	PreStopSleep bool
@@ -262,6 +265,8 @@ type onChainAttempt struct {
 // +kubebuilder:rbac:groups="",resources=persistentvolumes,verbs=get
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
+// +kubebuilder:rbac:groups=dingo.blinklabs.io,resources=dingoclients,verbs=get;list;watch
+// +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;patch;delete
 //
 // The operator also reads block-producer key Secrets (get-only, uncached) to
 // detect key/opcert rotation. That grant is deliberately NOT declared here:
@@ -741,6 +746,18 @@ func (r *DingoNodeReconciler) reconcileResources(
 	// not to be held from rolling.
 	var decided *keysRollout
 	decidedLive := ""
+	// Bark reloads its key pair and client CA in place, so neither is
+	// checksummed into the template; the authorized principals are
+	// environment, which Dingo reads at startup, so a change to them rolls.
+	// Resolved before the key paths, which must know whether the template
+	// is held.
+	barkOpts, barkCA, barkProblem, err := r.resolveBarkTLS(ctx, dn)
+	if err != nil {
+		return err
+	}
+	opts.BarkTLS = barkOpts
+	r.recordBarkTLS(ctx, dn, barkProblem)
+	barkHeld := barkProblem != nil
 	// Roll the block-producer pod when its mounted key Secret changes so an
 	// externally-delivered key/opcert swap takes effect. The Secret is read via
 	// the uncached APIReader (get-only, no informer/watch) to avoid holding the
@@ -750,7 +767,7 @@ func (r *DingoNodeReconciler) reconcileResources(
 		dn.Status.Pools = nil
 	}
 	if resources.UsesPoolList(dn) && r.APIReader != nil {
-		keep, msg, err := r.reconcilePoolKeys(ctx, dn, &opts)
+		keep, msg, err := r.reconcilePoolKeys(ctx, dn, &opts, barkHeld)
 		if err != nil {
 			return err
 		}
@@ -875,7 +892,7 @@ func (r *DingoNodeReconciler) reconcileResources(
 				// Post-quantum bundles always roll the pod and run no staging
 				// sidecar, so remove any approval ConfigMap an earlier render
 				// left when the template is not held.
-				if state.PostQuantum && !keepTemplate {
+				if state.PostQuantum && !keepTemplate && !barkHeld {
 					if err := r.deleteKeysApprovalConfigMap(ctx, dn); err != nil {
 						return err
 					}
@@ -960,8 +977,8 @@ func (r *DingoNodeReconciler) reconcileResources(
 		// describing the running one: its rolled counter and any reload
 		// still pending in it. An in-place load carries the live checksum
 		// and is approved already, so it is recorded either way.
-		if decided != nil &&
-			(!keepTemplate || decided.checksum == decidedLive) {
+		if decided != nil && (!keepTemplate && !barkHeld ||
+			decided.checksum == decidedLive) {
 			dn.Status.OpCert.InPlaceReload = decided.pending
 			dn.Status.OpCert.RolledCounter = decided.rolled
 		}
@@ -991,6 +1008,15 @@ func (r *DingoNodeReconciler) reconcileResources(
 		} else {
 			return fmt.Errorf("read config bundle: %w", err)
 		}
+	}
+
+	// A Bark TLS problem holds the template too, after the key paths so
+	// their hold message wins.
+	if barkHeld {
+		if !keepTemplate {
+			holdMessage = barkTLSHeldMessage
+		}
+		keepTemplate = true
 	}
 
 	// Pod template changes roll one DingoNode per network at a time. Held like
@@ -1063,6 +1089,9 @@ func (r *DingoNodeReconciler) reconcileResources(
 			return fmt.Errorf("apply topology configmap: %w", err)
 		}
 	}
+	if err := r.applyBarkTLS(ctx, dn, barkCA, barkProblem); err != nil {
+		return fmt.Errorf("apply bark tls: %w", err)
+	}
 	held, err := r.upsertStatefulSet(ctx, dn, opts, keepTemplate)
 	if err != nil {
 		return fmt.Errorf("apply statefulset: %w", err)
@@ -1073,6 +1102,11 @@ func (r *DingoNodeReconciler) reconcileResources(
 	if !keepTemplate {
 		if err := r.replaceStaleUnreadyPod(ctx, dn); err != nil {
 			return fmt.Errorf("continue statefulset rollout: %w", err)
+		}
+	}
+	if !keepTemplate {
+		if err := r.cleanupBarkTLS(ctx, dn); err != nil {
+			return fmt.Errorf("clean up bark tls: %w", err)
 		}
 	}
 	if held && paced != "" {
@@ -1301,11 +1335,12 @@ func (r *DingoNodeReconciler) reconcileStatus(
 	)
 	// A refused key bundle leaves the pod Ready on its last accepted keys, but
 	// rotation has stopped, so the node is not healthy and must not be
-	// reported as Forging.
+	// reported as Forging. Bark TLS that cannot be applied counts the same:
+	// the pod keeps its last applied authorization.
 	keysRefused := meta.IsStatusConditionFalse(
 		dn.Status.Conditions,
 		condKeysValid,
-	)
+	) || meta.IsStatusConditionFalse(dn.Status.Conditions, condBarkTLSValid)
 	switch {
 	case ready && (wedged || keysRefused):
 		dn.Status.Phase = "Degraded"
@@ -1336,10 +1371,11 @@ func (r *DingoNodeReconciler) reconcileStatus(
 		})
 	}
 	// Degraded is cleared here because everything that sets it earlier in the
-	// reconcile returns before reaching this point — except rejectKeys and
-	// missingKeys, which deliberately fall through so the rest of the resources
-	// still reconcile. A refused or missing key bundle must survive to the
-	// status write, so keep Degraded while KeysValid is False. A wedged
+	// reconcile returns before reaching this point — except rejectKeys,
+	// missingKeys and rejectBarkTLS, which deliberately fall through so the
+	// rest of the resources still reconcile. A refused or missing key bundle
+	// must survive to the status write, so keep Degraded while KeysValid (or
+	// BarkTLSValid) is False. A wedged
 	// pipeline is kept for the same reason: it is set during this reconcile,
 	// after everything that returns early.
 	//
@@ -2322,12 +2358,14 @@ func desiredReplicas(dn *dingov1alpha1.DingoNode) int32 {
 // status on most passes (status.tip advances with the chain), and a status
 // write does not bump metadata.generation. Without this filter every status
 // write enqueued the node again at once, doubling the reconcile rate on a
-// single worker. Spec changes, annotation changes (a manual nudge), create
-// and delete still enqueue; RequeueAfter keeps observed state fresh.
+// single worker. Spec changes, annotation changes (a manual nudge), label
+// changes (which a DingoClient's nodeSelector matches), create and delete
+// still enqueue; RequeueAfter keeps observed state fresh.
 func dingoNodePredicate() predicate.Predicate {
 	return predicate.Or(
 		predicate.GenerationChangedPredicate{},
 		predicate.AnnotationChangedPredicate{},
+		predicate.LabelChangedPredicate{},
 	)
 }
 
@@ -2365,7 +2403,17 @@ func (r *DingoNodeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			&appsv1.StatefulSet{},
 			handler.EnqueueRequestsFromMapFunc(r.dingoNodesForPeerStatefulSet),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
+		).
+		// Spec only: the DingoClient controller writes status.matchedNodes,
+		// which would otherwise reconcile every node it selects.
+		Watches(
+			&dingov1alpha1.DingoClient{},
+			handler.EnqueueRequestsFromMapFunc(r.dingoNodesForDingoClient),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
 		)
+	if r.CertManagerCRD {
+		b = b.Owns(resources.NewCertificate())
+	}
 	if r.WatchKeyBundles {
 		// Metadata only: the key material itself is never cached.
 		b = b.WatchesMetadata(

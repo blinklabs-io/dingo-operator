@@ -268,6 +268,7 @@ func (r *DingoNodeReconciler) reconcilePoolKeys(
 	ctx context.Context,
 	dn *dingov1alpha1.DingoNode,
 	opts *resources.RenderOptions,
+	held bool,
 ) (keepTemplate bool, holdMessage string, err error) {
 	holdMessage = templateHeldMessage
 	// A pool-list node signs through the agent, so it runs no staging
@@ -347,8 +348,9 @@ func (r *DingoNodeReconciler) reconcilePoolKeys(
 	// The pool list is read at startup only, so a held template keeps the
 	// list its pod started with. So does a template fenced from moving to
 	// another agent: a pod restarted while several run would otherwise read
-	// the new agent beside pods on the old one.
-	writePools := !keepTemplate
+	// the new agent beside pods on the old one. held is a hold the caller
+	// decided outside the keys.
+	writePools := !keepTemplate && !held
 	if writePools {
 		fenced, err := r.fencesPoolsAgentMove(ctx, dn, rendered)
 		if err != nil {

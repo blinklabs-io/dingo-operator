@@ -84,6 +84,8 @@ type liveKeys struct {
 	// counter is the opcert counter of the bundle behind checksum, nil when
 	// the template does not record it.
 	counter *int64
+	// agentCert is the signing agent client certificate checksum.
+	agentCert string
 	// agent is set when the node signs through an agent that serves its newest
 	// opcert, so it can report a counter the keys Secret has not been judged
 	// at yet. It is not read from the template: the caller sets it.
@@ -292,6 +294,8 @@ func (r *DingoNodeReconciler) liveKeysTemplate(
 		checksum: a[resources.KeysChecksumAnnotation],
 		static:   a[resources.KeysStaticChecksumAnnotation],
 		pool:     normalizedPoolID(a[resources.KeysPoolAnnotation]),
+
+		agentCert: a[resources.SigningAgentCertChecksumAnnotation],
 	}
 	if v, ok := a[resources.KeysCounterAnnotation]; ok {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil {

@@ -27,6 +27,7 @@ import (
 
 	dingov1alpha1 "github.com/blinklabs-io/dingo-operator/api/v1alpha1"
 	"github.com/blinklabs-io/dingo-operator/internal/kesagent"
+	"github.com/blinklabs-io/dingo-operator/internal/resources"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -194,6 +195,10 @@ func signingAgentCertChecksum(data map[string][]byte) string {
 // the pod template, or "" otherwise; and an error only for a failed read
 // other than not-found. The Secret is read with the same uncached reader, and
 // the same permission, as the keys Secret.
+//
+// An image that reloads the pair in place gets the checksum the live template
+// carries, or "" without one, so neither a renewal nor an operator upgrade
+// changes the template.
 func (r *DingoNodeReconciler) checkSigningAgentCert(
 	ctx context.Context,
 	dn *dingov1alpha1.DingoNode,
@@ -219,6 +224,10 @@ func (r *DingoNodeReconciler) checkSigningAgentCert(
 	}
 	if p := checkSigningAgentCertData(name, secret.Data); p != "" {
 		return p, "", nil
+	}
+	if resources.ReloadsSigningAgentCert(dn) {
+		live, err := r.liveKeysTemplate(ctx, dn)
+		return "", live.agentCert, err
 	}
 	return "", signingAgentCertChecksum(secret.Data), nil
 }
