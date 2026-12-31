@@ -403,23 +403,20 @@ echo "mithril bootstrap complete"
 `
 	verify := dn.Spec.Mithril.VerifyCertificates == nil ||
 		*dn.Spec.Mithril.VerifyCertificates
-	mode := storageMode(dn)
-	if override, ok := dn.Spec.Environment["DINGO_STORAGE_MODE"]; ok {
-		mode = override
-	}
 	env := []corev1.EnvVar{
 		{Name: "CARDANO_NETWORK", Value: dn.Spec.Network},
 		{Name: "CARDANO_DATABASE_PATH", Value: dataMountPath},
-		{Name: "DINGO_STORAGE_MODE", Value: mode},
+		{Name: "DINGO_STORAGE_MODE", Value: storageMode(dn)},
 		{
 			Name:  "FORCE_RESYNC",
 			Value: strconv.FormatBool(dn.Spec.Mithril.ForceResync),
 		},
 		{Name: "DINGO_MITHRIL_VERIFY_CERTS", Value: strconv.FormatBool(verify)},
 	}
-	// dingo mithril sync keeps immutable chunk files unless history expiry is
-	// on, and dingo serve refuses expiry over them.
-	env = append(env, historyExpiryEnv(dn)...)
+	// The bootstrap must agree with the node: for one, dingo mithril sync
+	// keeps immutable chunk files unless history expiry is on, and dingo serve
+	// refuses expiry over them.
+	env = append(env, sharedSettingsEnv(dn)...)
 	if dn.Spec.NetworkMagic != nil {
 		env = append(
 			env,
@@ -456,6 +453,8 @@ echo "mithril bootstrap complete"
 			ReadOnly:  true,
 		})
 	}
+	// Last, so spec.environment overrides here as it does in the node.
+	env = mergeEnv(env, bootstrapEnvironment(dn))
 	return append(
 		containers,
 		corev1.Container{

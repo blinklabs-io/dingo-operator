@@ -707,13 +707,12 @@ func checksumData(data map[string][]byte) string {
 }
 
 // validateHistoryExpiryEnv rejects history expiry settings in spec.environment
-// that disagree with spec.historyExpiry. The environment reaches only the node
-// container, not the Mithril bootstrap, so a setting made there alone leaves
-// the bootstrap keeping immutable chunk files that the node then refuses to
-// expire. Restating the field's value is harmless. Values are compared as Dingo
-// parses them (strconv.ParseBool, time.ParseDuration). Images before v0.95.0
-// are exempt: their bootstrap writes no chunk files, so expiry set in the
-// environment alone works there.
+// that disagree with spec.historyExpiry. The environment overrides the field in
+// both the node and the Mithril bootstrap, so a disagreeing value would leave
+// the field misreporting what runs. Restating the field's value is harmless.
+// Values are compared as Dingo parses them (strconv.ParseBool,
+// time.ParseDuration). Images before v0.95.0 are exempt, so expiry set in the
+// environment alone keeps working there.
 // historyExpiryEnvNames returns the two names Dingo reads a history expiry
 // setting from: the bare name and the one nested under its config section.
 func historyExpiryEnvNames(name string) []string {
