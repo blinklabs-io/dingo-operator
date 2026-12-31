@@ -227,13 +227,17 @@ var signingAgentManagedEnv = []string{
 	signingAgentKeyEnv,
 	signingAgentSocketEnv,
 	signingAgentModeEnv,
+	// The operator renders no address list, so Dingo would read the bare
+	// spelling too.
+	"CARDANO_SHELLEY_KES_AGENT_ADDRESSES",
+	"SHELLEY_KES_AGENT_ADDRESSES",
 }
 
 // validateSigningAgentEnv rejects spec.environment overrides of the KES
 // settings on a block producer that signs through an agent. Dingo refuses a
-// local KES key or agent socket alongside an agent address, so an override
-// would crash-loop the forging pod; the link settings come from
-// spec.blockProducer.signingAgent.
+// local KES key, agent socket or agent address list alongside an agent
+// address, so an override would crash-loop the forging pod; the link settings
+// come from spec.blockProducer.signingAgent.
 func validateSigningAgentEnv(dn *dingov1alpha1.DingoNode) error {
 	if !UsesSigningAgent(dn) {
 		return nil

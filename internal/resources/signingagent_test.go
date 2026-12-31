@@ -406,6 +406,30 @@ func TestValidateSigningAgentEnv(t *testing.T) {
 	}
 }
 
+// The operator renders no address list, so Dingo would read either spelling
+// from spec.environment. The names are literals so that dropping one from
+// signingAgentManagedEnv fails here.
+func TestValidateSigningAgentEnvRefusesAddressList(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{
+		"CARDANO_SHELLEY_KES_AGENT_ADDRESSES",
+		"SHELLEY_KES_AGENT_ADDRESSES",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dn := agentNode(dingov1alpha1.SigningAgentSpec{Address: "a:1"})
+			dn.Spec.Environment = map[string]string{name: "b:1"}
+			err := ValidateKeyEnv(dn)
+			require.ErrorContains(t, err, name)
+			require.ErrorContains(t, err, "spec.blockProducer.signingAgent")
+
+			plain := bpNode()
+			plain.Spec.Environment = map[string]string{name: "b:1"}
+			require.NoError(t, ValidateKeyEnv(plain))
+		})
+	}
+}
+
 func TestPodSignsThroughAgent(t *testing.T) {
 	t.Parallel()
 	agent := agentNode(dingov1alpha1.SigningAgentSpec{
