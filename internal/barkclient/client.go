@@ -132,7 +132,15 @@ func NewClient(cfg Config) (*Client, error) {
 	}
 	return &Client{
 		endpoint: strings.TrimSuffix(cfg.Endpoint, "/"),
-		http:     &http.Client{Transport: transport, Timeout: timeout},
+		http: &http.Client{
+			Transport: transport,
+			Timeout:   timeout,
+			// Bark never redirects. Following one could repeat the call to
+			// another host, or over plain HTTP, so it is returned as an error.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 	}, nil
 }
 

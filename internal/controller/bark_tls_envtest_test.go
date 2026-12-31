@@ -24,13 +24,17 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
 
 // barkTLSRelay is a relay that merges a ConfigMap cluster CA and a Secret
@@ -421,4 +425,109 @@ func TestBarkTLSRefusesUntrustedOperatorCertificate(t *testing.T) {
 		dn.Spec.APIs.BarkTLS.ExtraIPAddresses)
 	err := c.Get(ctx, client.ObjectKeyFromObject(dn), &appsv1.StatefulSet{})
 	assert.True(t, apierrors.IsNotFound(err), "nothing rolled, got %v", err)
+}
+
+// installCertificateCRD serves a Certificate with cert-manager's status
+// subresource and an open schema.
+func installCertificateCRD(t *testing.T, cfg *rest.Config) {
+	t.Helper()
+	gvk := resources.CertificateGVK
+	open := apiextensionsv1.JSONSchemaProps{
+		Type: "object", XPreserveUnknownFields: new(true),
+	}
+	_, err := envtest.InstallCRDs(cfg, envtest.CRDInstallOptions{
+		CRDs: []*apiextensionsv1.CustomResourceDefinition{{
+			ObjectMeta: metav1.ObjectMeta{Name: "certificates." + gvk.Group},
+			Spec: apiextensionsv1.CustomResourceDefinitionSpec{
+				Group: gvk.Group,
+				Scope: apiextensionsv1.NamespaceScoped,
+				Names: apiextensionsv1.CustomResourceDefinitionNames{
+					Kind: gvk.Kind, ListKind: gvk.Kind + "List",
+					Plural: "certificates", Singular: "certificate",
+				},
+				Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{
+					Name: gvk.Version, Served: true, Storage: true,
+					Subresources: &apiextensionsv1.CustomResourceSubresources{
+						Status: &apiextensionsv1.CustomResourceSubresourceStatus{},
+					},
+					Schema: &apiextensionsv1.CustomResourceValidation{
+						OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{
+							Type: "object",
+							Properties: map[string]apiextensionsv1.JSONSchemaProps{
+								"spec":   open,
+								"status": open,
+							},
+						},
+					},
+				}},
+			},
+		}},
+	})
+	require.NoError(t, err)
+}
+
+// A Certificate stays Ready=True for its previous spec until cert-manager
+// observes the new one, which must not carry over to the DingoClient.
+func TestDingoClientWaitsForCurrentCertificate(t *testing.T) {
+	cfg := startEnvConfig(t)
+	installCertificateCRD(t, cfg)
+	c, err := client.New(cfg, client.Options{Scheme: certificateScheme(t)})
+	require.NoError(t, err)
+	ctx := context.Background()
+	const ns = "dc-generation"
+	createNamespace(t, ctx, c, ns)
+	dc := certClient("")
+	dc.Namespace, dc.UID = ns, ""
+	require.NoError(t, c.Create(ctx, dc))
+	key := client.ObjectKeyFromObject(dc)
+	r := &DingoClientReconciler{Client: c, CertManagerCRD: true}
+
+	reconciled := func() *metav1.Condition {
+		t.Helper()
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		require.NoError(t, err)
+		require.NoError(t, c.Get(ctx, key, dc))
+		ready := meta.FindStatusCondition(dc.Status.Conditions, condReady)
+		require.NotNil(t, ready)
+		return ready
+	}
+	certificate := func(generation int64) *unstructured.Unstructured {
+		t.Helper()
+		cert := resources.NewCertificate()
+		require.NoError(t, c.Get(ctx, key, cert))
+		require.Equal(t, generation, cert.GetGeneration())
+		return cert
+	}
+	// observe reports Ready=True as cert-manager does for a generation.
+	observe := func(generation int64) {
+		t.Helper()
+		cert := certificate(generation)
+		cert.Object["status"] = map[string]any{"conditions": []any{
+			map[string]any{
+				"type": "Ready", "status": "True",
+				"message":            "Certificate is up to date",
+				"observedGeneration": generation,
+			},
+		}}
+		require.NoError(t, c.Status().Update(ctx, cert))
+	}
+
+	ready := reconciled()
+	assert.Equal(t, metav1.ConditionFalse, ready.Status, "never issued")
+	assert.Equal(t, reasonCertificateNotReady, ready.Reason)
+	observe(1)
+	assert.Equal(t, metav1.ConditionTrue, reconciled().Status)
+
+	dc.Spec.CertManager.SecretName = "admin-tls-2"
+	require.NoError(t, c.Update(ctx, dc))
+	ready = reconciled()
+	stale, _ := certificateReady(certificate(2))
+	require.True(t, stale, "the Certificate still reports Ready=True")
+	assert.Equal(t, metav1.ConditionFalse, ready.Status)
+	assert.Equal(t, reasonCertificateNotReady, ready.Reason)
+	assert.Contains(t, ready.Message, "latest spec")
+
+	observe(2)
+	assert.Equal(t, metav1.ConditionTrue, reconciled().Status)
+	assert.Equal(t, "admin-tls-2", dc.Status.CertificateSecretName)
 }

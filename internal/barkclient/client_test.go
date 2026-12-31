@@ -30,6 +30,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -335,6 +336,56 @@ func TestCallUnaryDecodesConnectErrors(t *testing.T) {
 			assert.NotEmpty(t, barkErr.Message)
 		})
 	}
+}
+
+func TestCallUnaryRefusesRedirects(t *testing.T) {
+	var redirected atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(
+		func(w http.ResponseWriter, _ *http.Request) {
+			redirected.Add(1)
+			_, _ = w.Write([]byte(`{}`))
+		},
+	))
+	defer target.Close()
+	require.Contains(t, target.URL, "http://")
+
+	ca := newTestCA(t, "cluster")
+	pool := x509.NewCertPool()
+	pool.AddCert(ca.cert)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Location", target.URL+r.URL.Path)
+			w.WriteHeader(http.StatusTemporaryRedirect)
+		},
+	))
+	srv.EnableHTTP2 = true
+	srv.TLS = &tls.Config{
+		Certificates: []tls.Certificate{ca.server(t)},
+		ClientCAs:    pool,
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		MinVersion:   tls.VersionTLS13,
+	}
+	srv.StartTLS()
+	defer srv.Close()
+
+	certPEM, keyPEM := ca.client(t, "system:dingo-operator")
+	c, err := NewClient(Config{
+		Endpoint:   srv.URL,
+		CACert:     ca.pem,
+		ClientCert: certPEM,
+		ClientKey:  keyPEM,
+	})
+	require.NoError(t, err)
+	defer c.Close()
+
+	err = c.CallUnary(
+		context.Background(), LifecycleGetStatusProcedure, struct{}{}, nil,
+	)
+	assert.Zero(t, redirected.Load(), "requests to the redirect target")
+	var barkErr *Error
+	require.ErrorAs(t, err, &barkErr)
+	require.NotNil(t, barkErr)
+	assert.Equal(t, http.StatusTemporaryRedirect, barkErr.HTTPStatus)
 }
 
 func TestNewClientValidatesConfig(t *testing.T) {

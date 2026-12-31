@@ -156,7 +156,14 @@ func (r *DingoClientReconciler) Reconcile(
 			}, cert); err != nil {
 				return ctrl.Result{}, fmt.Errorf("read certificate: %w", err)
 			}
-			if ok, msg := certificateReady(cert); !ok {
+			ok, msg := certificateReady(cert)
+			if ok && certificateReadyGeneration(cert) != cert.GetGeneration() {
+				// Ready still describes the certificate of an earlier spec.
+				ok = false
+				msg = "cert-manager has not observed the Certificate's " +
+					"latest spec"
+			}
+			if !ok {
 				ready.Status = metav1.ConditionFalse
 				ready.Reason = reasonCertificateNotReady
 				ready.Message = msg

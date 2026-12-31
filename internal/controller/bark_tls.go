@@ -683,6 +683,16 @@ func (r *DingoNodeReconciler) barkClientConfig(
 			"read operator client secret %q: %w", name, err,
 		)
 	}
+	// barkclient.NewClient takes neither as a client with no certificate, so
+	// an unfilled Secret would silently dial Bark anonymously.
+	certPEM := secret.Data[corev1.TLSCertKey]
+	keyPEM := secret.Data[corev1.TLSPrivateKeyKey]
+	if len(certPEM) == 0 || len(keyPEM) == 0 {
+		return barkclient.Config{}, fmt.Errorf(
+			"operator client secret %q needs both %s and %s",
+			name, corev1.TLSCertKey, corev1.TLSPrivateKeyKey,
+		)
+	}
 	ca := secret.Data["ca.crt"]
 	if ref := resources.BarkClusterCABundle(dn); ref != nil {
 		data, problem, err := r.readCABundle(ctx, dn, ref)
@@ -706,7 +716,7 @@ func (r *DingoNodeReconciler) barkClientConfig(
 			strconv.FormatInt(int64(dn.Spec.APIs.Bark), 10),
 		ServerName: host,
 		CACert:     ca,
-		ClientCert: secret.Data[corev1.TLSCertKey],
-		ClientKey:  secret.Data[corev1.TLSPrivateKeyKey],
+		ClientCert: certPEM,
+		ClientKey:  keyPEM,
 	}, nil
 }

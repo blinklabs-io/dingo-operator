@@ -426,6 +426,58 @@ func TestBarkClientConfig(t *testing.T) {
 	}
 }
 
+// A cluster CA bundle is set, so only the missing client identity can fail.
+func TestBarkClientForNodeRequiresClientIdentity(t *testing.T) {
+	ctx := context.Background()
+	crt, key := testClientCertPair(t)
+	tests := []struct {
+		name string
+		data map[string][]byte
+	}{
+		{name: "empty Secret"},
+		{
+			name: "empty values",
+			data: map[string][]byte{
+				corev1.TLSCertKey: {}, corev1.TLSPrivateKeyKey: {},
+			},
+		},
+		{
+			name: "no key",
+			data: map[string][]byte{corev1.TLSCertKey: crt},
+		},
+		{
+			name: "no certificate",
+			data: map[string][]byte{corev1.TLSPrivateKeyKey: key},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := fake.NewClientBuilder().
+				WithScheme(watchScheme(t)).
+				WithObjects(
+					&corev1.ConfigMap{
+						ObjectMeta: metav1.ObjectMeta{
+							Name: "cluster-ca", Namespace: "a",
+						},
+						Data: map[string]string{"ca.crt": string(crt)},
+					},
+					&corev1.Secret{
+						ObjectMeta: metav1.ObjectMeta{
+							Name: "op-client", Namespace: "a",
+						},
+						Data: tc.data,
+					},
+				).
+				Build()
+			r := &DingoNodeReconciler{Client: c, APIReader: c}
+			bc, err := r.BarkClientForNode(ctx, barkClientNode(true))
+			require.ErrorContains(t, err,
+				`operator client secret "op-client" needs both`)
+			assert.Nil(t, bc)
+		})
+	}
+}
+
 func certificateScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	scheme := watchScheme(t)
