@@ -1019,7 +1019,7 @@ func (r *DingoNodeReconciler) reconcileResources(
 		keepTemplate = true
 	}
 
-	// Pod template changes roll one DingoNode per network at a time. Held like
+	// Pod template changes are paced per network (see paceBlocker). Held like
 	// a refused key bundle, so Services and the rest keep following the live
 	// pod.
 	paced := ""
