@@ -192,7 +192,7 @@ func TestPoolListVoteKeyOnlyForASinglePool(t *testing.T) {
 	opts := poolListOpts()
 	opts.Pools[0].HasVote = true
 	assert.NotContains(t, envMap(dn, opts), VoteKeyEnv,
-		"Dingo refuses a vote key beside several pools")
+		"this image refuses a vote key beside several pools")
 
 	dn.Spec.BlockProducer.Pools = dn.Spec.BlockProducer.Pools[:1]
 	opts.Pools = opts.Pools[:1]

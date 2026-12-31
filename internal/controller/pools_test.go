@@ -317,8 +317,8 @@ func TestValidateSpecPoolListRefusesSinglePoolEnv(t *testing.T) {
 	}
 }
 
-// The vote key, which Dingo refuses beside more than one pool, is refused in
-// either spelling envconfig reads.
+// The operator owns the vote key path of a pool list, so an override is refused
+// in either spelling envconfig reads.
 func TestValidateSpecPoolListRefusesVoteKeyEnv(t *testing.T) {
 	t.Parallel()
 	pools := newTestPools(t, "a", "b")

@@ -197,9 +197,11 @@ operators.
   `_KES_KEY`, `_OPERATIONAL_CERTIFICATE` and the `_KES_AGENT_*` settings, with
   or without the `CARDANO_` prefix), which Dingo refuses beside a pool list;
   `spec.environment` may not set them either. More than one pool is refused
-  with Leios: a vote key in any pool's Secret leaves that pool out, and
-  `DINGO_RUN_MODE=leios` (or `CARDANO_DINGO_RUN_MODE`, which Dingo reads
-  first) or the Musashi network refuses the spec.
+  with Leios forging: `DINGO_RUN_MODE=leios` (or `CARDANO_DINGO_RUN_MODE`,
+  which Dingo reads first) or the Musashi network refuses the spec. Otherwise
+  several pools may hold vote keys on Dingo v0.100.0 or later: they are
+  combined into `/keys/vote.skey`. Each must be a text envelope. On an older
+  image, or as a raw hex scalar, a vote key leaves its pool out.
 
   Each pool's bundle is validated on its own, against its own pool ID and
   counters. A pool whose bundle fails (a missing Secret included) is left out of

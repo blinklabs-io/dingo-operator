@@ -488,8 +488,9 @@ type BlockProducerSpec struct {
 	// signing agent's control settings except controlProfile, an empty
 	// coldSigner.coldKeyHash (the signer is asked for each pool's own cold
 	// key), and the secret cold signer only for a single pool. More than one
-	// pool is refused with Leios (a vote key, runMode leios or the Musashi
-	// network).
+	// pool is refused with runMode leios or the Musashi network. A pool's Leios
+	// vote key beside other pools needs Dingo v0.100.0 or later and must be a
+	// text envelope; the keys are combined into /keys/vote.skey.
 	// +optional
 	Pools []BlockProducerPool `json:"pools,omitempty"`
 	// +optional
