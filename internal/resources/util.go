@@ -290,6 +290,9 @@ func initContainers(
 		}
 		if rendersPools(dn, opts) {
 			script = preparePoolListKeysScript
+			if stagesCombinedVoteKeys(dn, opts) {
+				script += combineVoteKeysScript
+			}
 			mounts = append(
 				poolSourceMounts(opts),
 				corev1.VolumeMount{

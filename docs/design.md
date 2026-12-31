@@ -938,14 +938,26 @@ everything below applies only when `pools` is set (`resources.UsesPoolList`).
   init container into `/keys/<pool id>/`. A pool-list pod with no accepted pool
   renders as a node that does not forge (no key mounts, no
   `CARDANO_BLOCK_PRODUCER`).
+- Vote keys. A list of one pool points `DINGO_LEIOS_VOTE_SIGNING_KEY_FILE`
+  at `/keys/<pool id>/vote.skey`. With several pools, when any has a vote key,
+  the init container also writes `/keys/vote.skey`, a JSON array of their text
+  envelopes in pool ID order, and the variable points there
+  (`combineVoteKeysScript`). A lone key is written twice, because Dingo binds a
+  one-key file to the first listed pool: it refuses to start if that pool has
+  registered a different key, and waits if it has none. An image whose version
+  cannot be determined is trusted to take the array, as for the pool list
+  itself. Dingo votes only on a Leios network and otherwise ignores the file.
 - Bundles. Each pool's Secret is validated by `validateBundle` (the body of
   `validateKeysSecret`) against that pool's ID, its own `status.pools`
   counters and on-chain floor, and the KES period the node last reported for
   any pool (`nodeKESPeriod`: the period follows from the slot, so an
   unobserved or dropped pool is still checked for expiry). A bundle that fails,
   a missing Secret
-  or, with more than one pool, a vote key, drops that pool from the YAML, the
-  volumes and `keys-pool`; the other pools keep forging after
+  or, with more than one pool, an unusable vote key
+  (`checkPoolListVoteKey`: an image older than
+  `resources.MinMultiPoolVoteMinor`, Leios forging, or a raw hex scalar),
+  drops that pool from the YAML, the volumes and `keys-pool`; the other pools
+  keep forging after
   one pod roll, and the pool is reported in `status.pools` (`keysValid: false`,
   reason `PoolKeysRejected` or `KeysSecretMissing`) with the node `Degraded`.
   Only when every pool is dropped is the node refused as a whole: the live

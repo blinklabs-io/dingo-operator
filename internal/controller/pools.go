@@ -15,7 +15,9 @@
 package controller
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -178,12 +180,7 @@ func (r *DingoNodeReconciler) evaluatePools(
 		b.secret = secret
 		state, err := validateBundle(secret, poolChecks(dn, p, now))
 		if err == nil && len(bp.Pools) > 1 {
-			if vote, _, _ := voteKeyFile(secret.Data); vote != nil {
-				err = errors.New(
-					"keys secret holds a Leios vote key, which Dingo refuses " +
-						"with more than one pool",
-				)
-			}
+			err = checkPoolListVoteKey(dn, secret.Data)
 		}
 		if err != nil {
 			b.problem = err
@@ -193,6 +190,41 @@ func (r *DingoNodeReconciler) evaluatePools(
 		b.state = state
 	}
 	return bundles, nil
+}
+
+// checkPoolListVoteKey refuses a vote key that cannot be used beside several
+// pools. The key has already passed validateBundle.
+func checkPoolListVoteKey(
+	dn *dingov1alpha1.DingoNode,
+	data map[string][]byte,
+) error {
+	vote, file, _ := voteKeyFile(data)
+	switch {
+	case vote == nil:
+		return nil
+	case leiosForging(dn):
+		return errors.New(
+			"keys secret holds a Leios vote key, but Leios (runMode leios " +
+				"or the Musashi network) does not support more than one " +
+				"pool in Dingo",
+		)
+	case !resources.SupportsMultiPoolVoteKeys(dn):
+		return fmt.Errorf(
+			"keys secret holds a Leios vote key, which needs a Dingo image "+
+				"of v0.%d.0 or later with more than one pool",
+			resources.MinMultiPoolVoteMinor,
+		)
+	case !bytes.HasPrefix(bytes.TrimSpace(vote), []byte("{")) ||
+		!json.Valid(vote):
+		// Dingo refuses the whole array for one bare hex element, or for
+		// bytes TrimSpace strips but JSON does not allow, such as U+00A0.
+		return fmt.Errorf(
+			"%s must be a text envelope with more than one pool, not a hex "+
+				"scalar",
+			file,
+		)
+	}
+	return nil
 }
 
 // acceptedPools returns the bundles that passed validation.

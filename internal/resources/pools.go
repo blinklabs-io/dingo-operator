@@ -39,6 +39,10 @@ const (
 	// An earlier release refuses the unknown YAML field at startup.
 	MinPoolListMinor = 94
 
+	// MinMultiPoolVoteMinor is the minimum supported release that takes a JSON
+	// array of vote keys and allows one beside several pools.
+	MinMultiPoolVoteMinor = 100
+
 	poolsConfigVolumeName = "dingo-pools-config"
 	// poolsConfigMountPath is the file Dingo reads when it is given no
 	// --config: the image's entrypoint passes none.
@@ -73,6 +77,27 @@ func UsesPoolList(dn *dingov1alpha1.DingoNode) bool {
 func SupportsPoolList(dn *dingov1alpha1.DingoNode) bool {
 	major, minor, _, ok := canonicalImageVersion(dn)
 	return !ok || major > 0 || minor >= MinPoolListMinor
+}
+
+// SupportsMultiPoolVoteKeys reports whether the selected image takes Leios
+// vote keys beside several pools. As for SupportsPoolList, an image whose
+// version cannot be determined is trusted.
+func SupportsMultiPoolVoteKeys(dn *dingov1alpha1.DingoNode) bool {
+	major, minor, _, ok := canonicalImageVersion(dn)
+	return !ok || major > 0 || minor >= MinMultiPoolVoteMinor
+}
+
+// stagesCombinedVoteKeys reports whether this render combines the vote keys
+// of several pools into the file at VoteKeyPath.
+func stagesCombinedVoteKeys(
+	dn *dingov1alpha1.DingoNode,
+	opts RenderOptions,
+) bool {
+	return rendersPools(dn, opts) && len(dn.Spec.BlockProducer.Pools) > 1 &&
+		SupportsMultiPoolVoteKeys(dn) &&
+		slices.ContainsFunc(opts.Pools, func(p RenderPool) bool {
+			return p.HasVote
+		})
 }
 
 // rendersPools reports whether this render stages the pools in opts.Pools.
@@ -267,7 +292,7 @@ var poolsManagedEnv = func() []string {
 // validatePoolsEnv rejects spec.environment overrides that Dingo refuses
 // beside blockProducerPools: a single-pool key or agent setting, and the vote
 // key path, in either spelling, which the operator points at a pool's
-// directory.
+// directory, or with several pools at /keys/vote.skey.
 func validatePoolsEnv(dn *dingov1alpha1.DingoNode) error {
 	if !UsesPoolList(dn) {
 		return nil
@@ -349,4 +374,33 @@ for source in "${source_dir}"/*/; do
     chmod 0600 "${destination}/vote.skey"
   fi
 done
+`
+
+// combineVoteKeysScript joins the staged per-pool vote keys, each a text
+// envelope, into the JSON array Dingo reads for several pools, in pool ID
+// order. Dingo binds a lone key to the first listed pool and refuses to start
+// if that pool registered another, so a lone key is written twice: Dingo then
+// matches it to its seat by registered key and drops the duplicate. It is
+// appended to preparePoolListKeysScript only where needed, so other pool-list
+// pods do not roll.
+const combineVoteKeysScript = `set --
+for key in "${destination_dir}"/*/vote.skey; do
+  if [ -s "${key}" ]; then
+    set -- "$@" "${key}"
+  fi
+done
+if [ "$#" -eq 1 ]; then
+  set -- "$1" "$1"
+fi
+{
+  printf '['
+  separator=
+  for key; do
+    printf '%s' "${separator}"
+    cat "${key}"
+    separator=,
+  done
+  printf ']'
+} > "${destination_dir}/vote.skey"
+chmod 0600 "${destination_dir}/vote.skey"
 `

@@ -770,9 +770,9 @@ func BuildEnv(dn *dingov1alpha1.DingoNode, opts RenderOptions) []corev1.EnvVar {
 	voteKey := mountsBlockProducerKeys(dn, opts) && opts.MountVoteKey
 	voteKeyPath := VoteKeyPath
 	if rendersPools(dn, opts) {
-		// Dingo takes one vote key, and refuses it with several pools, so only
-		// the single pool of the list can have one.
-		voteKey = false
+		// A list of one pool is pointed at that pool's key. Several pools
+		// share the combined file, on an image that takes it.
+		voteKey = stagesCombinedVoteKeys(dn, opts)
 		if len(dn.Spec.BlockProducer.Pools) == 1 && len(opts.Pools) == 1 &&
 			opts.Pools[0].HasVote {
 			voteKey = true
