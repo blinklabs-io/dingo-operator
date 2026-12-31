@@ -69,7 +69,9 @@ var errRelayBarkUnsettled = errors.New("relay Bark TLS unsettled")
 //
 // A peer is rolling when its StatefulSet reports an update revision that is
 // not yet its current one, or a generation its controller has not observed:
-// the same test as statefulSetRollingOut. A peer that is unready with equal
+// the same test as statefulSetRollingOut. To a block producer, a relay with
+// equal revisions and a changed template not applied yet is yet to start, even
+// while its generation is unobserved. A peer that is unready with equal
 // revisions started no rollout, so it never blocks. dn is not held while it
 // is itself rolling, which also keeps two nodes from waiting on each other.
 // A template change that carries new key material is not paced: key rotation
@@ -141,20 +143,26 @@ func (r *DingoNodeReconciler) paceBlocker(
 		// differs. The generation is left out, because a replica change moves
 		// it without starting a rollout.
 		id := psts.Status.UpdateRevision
-		unstarted := !statefulSetRollingOut(psts)
-		if unstarted {
-			if !producer || peerProducer {
-				continue
-			}
+		rolling := statefulSetRollingOut(psts)
+		unstarted := false
+		// With equal revisions, a relay that looks rolling has only an
+		// unobserved generation, which a replica change also causes.
+		if producer && !peerProducer && (!rolling ||
+			psts.Status.CurrentRevision == psts.Status.UpdateRevision) {
 			pending, err := r.relayTemplatePending(ctx, peer, psts)
 			if err != nil {
 				return "", fmt.Errorf(
 					"check pod template of relay %q: %w", peer.Name, err,
 				)
 			}
-			if !pending {
-				continue
-			}
+			unstarted = pending
+		}
+		// A lagging relay with nothing pending may have just had its template
+		// applied, so it still counts as rolling.
+		if !rolling && !unstarted {
+			continue
+		}
+		if unstarted {
 			// The revision stands until the relay starts, and the rollout
 			// it then starts is a wait of its own.
 			id = "pending:" + id

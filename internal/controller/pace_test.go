@@ -732,6 +732,76 @@ func TestPacePendingWaitSurvivesAReplicaChange(t *testing.T) {
 	assert.Empty(t, paceReconcile(t, r, c, "bp"))
 }
 
+// lagSTS moves the StatefulSet's generation past the one its controller has
+// observed, leaving the revisions alone.
+func lagSTS(t *testing.T, c client.Client, name string) {
+	t.Helper()
+	sts := getSTS(t, c, name)
+	sts.Generation++
+	require.NoError(t, c.Update(context.Background(), sts))
+	sts = getSTS(t, c, name)
+	require.True(t, statefulSetRollingOut(sts))
+	require.Equal(t, sts.Status.CurrentRevision, sts.Status.UpdateRevision)
+}
+
+// observeSTS reports the StatefulSet's generation as observed.
+func observeSTS(t *testing.T, c client.Client, name string) {
+	t.Helper()
+	sts := getSTS(t, c, name)
+	sts.Status.ObservedGeneration = sts.Generation
+	require.NoError(t, c.Status().Update(context.Background(), sts))
+}
+
+// paceGeneration gives the StatefulSet an observed generation: a lag behind an
+// unobserved one of zero is not seen.
+func paceGeneration(t *testing.T, c client.Client, name string) {
+	t.Helper()
+	sts := getSTS(t, c, name)
+	sts.Generation = 1
+	require.NoError(t, c.Update(context.Background(), sts))
+	observeSTS(t, c, name)
+}
+
+// The StatefulSet controller has yet to observe a replica change of a relay
+// whose template is pending: the producer's wait is still the same one.
+func TestPacePendingWaitSurvivesAnUnobservedReplicaChange(t *testing.T) {
+	t.Parallel()
+	r, c := paceFixture(t, paceRelay("relay", "preview"),
+		paceProducer("bp", "preview", "relay"))
+	paceGeneration(t, c, "relay")
+	start := time.Now()
+	now := start
+	r.Now = func() time.Time { return now }
+	require.NotEmpty(t, paceReconcile(t, r, c, "bp"))
+
+	now = start.Add(30 * time.Minute)
+	lagSTS(t, c, "relay")
+	require.NotEmpty(t, paceReconcile(t, r, c, "bp"))
+
+	now = start.Add(40 * time.Minute)
+	observeSTS(t, c, "relay")
+	require.NotEmpty(t, paceReconcile(t, r, c, "bp"))
+
+	now = start.Add(paceMaxWait)
+	assert.NotEmpty(t, paceReconcile(t, r, c, "bp"), "still inside the bound")
+	now = now.Add(time.Second)
+	assert.Empty(t, paceReconcile(t, r, c, "bp"))
+	assert.False(t, templateStale(t, c, "bp"))
+}
+
+// A relay whose new template is applied but not yet observed is rolling.
+func TestPaceProducerWaitsOnUnobservedRelayTemplate(t *testing.T) {
+	t.Parallel()
+	r, c := paceFixture(t, paceRelay("relay", "preview"),
+		paceProducer("bp", "preview", "relay"))
+	paceGeneration(t, c, "relay")
+	require.Empty(t, paceReconcile(t, r, c, "relay"))
+	lagSTS(t, c, "relay")
+
+	assert.Equal(t, paceMessage("relay"), paceReconcile(t, r, c, "bp"))
+	assert.True(t, templateStale(t, c, "bp"))
+}
+
 func TestPaceRelayRolloutIsANewWaitAfterItsPendingOne(t *testing.T) {
 	t.Parallel()
 	r, c := paceFixture(t, paceRelay("relay", "preview"),
