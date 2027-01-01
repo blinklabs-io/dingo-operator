@@ -432,7 +432,7 @@ func SupportsHistoryExpiry(dn *dingov1alpha1.DingoNode) bool {
 func historyExpiryEnv(dn *dingov1alpha1.DingoNode) []corev1.EnvVar {
 	h := dn.Spec.HistoryExpiry
 	if !h.Enabled {
-		return nil
+		return []corev1.EnvVar{}
 	}
 	env := []corev1.EnvVar{
 		{Name: HistoryExpiryEnabledEnv, Value: "true"},
