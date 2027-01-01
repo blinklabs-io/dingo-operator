@@ -24,6 +24,7 @@ import (
 	dingov1alpha1 "github.com/blinklabs-io/dingo-operator/api/v1alpha1"
 	"github.com/blinklabs-io/dingo-operator/internal/forgestatus"
 	"github.com/blinklabs-io/dingo-operator/internal/onchain"
+	"github.com/blinklabs-io/dingo-operator/internal/resources"
 	"github.com/blinklabs-io/dingo-operator/internal/test/devnet"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -46,7 +47,7 @@ var errInjected = errors.New("injected apply failure")
 type resourceErrorFixture struct {
 	*rotateFixture
 	// Faults the next reconciles hit.
-	rejectUpdate, failSecretRead bool
+	rejectUpdate, failSecretRead, failAllSecretReads bool
 	// secretReads counts the Secret reads of the current reconcile.
 	secretReads int
 }
@@ -85,7 +86,8 @@ func newResourceErrorFixture(t *testing.T) *resourceErrorFixture {
 				f.secretReads++
 				// The first read is the duplicate-forger check, which
 				// returns before any resource is applied.
-				if f.failSecretRead && f.secretReads > 1 {
+				if f.failAllSecretReads ||
+					f.failSecretRead && f.secretReads > 1 {
 					return errInjected
 				}
 			}
@@ -257,4 +259,107 @@ func TestReconcileRejectedUpdateDropsRolloutBookkeeping(t *testing.T) {
 	require.Equal(t, int64(4), after.OnDiskCounter, "bundle was accepted")
 	assert.Equal(t, before.RolledCounter, after.RolledCounter)
 	assert.Equal(t, before.InPlaceReload, after.InPlaceReload)
+}
+
+// With no Secret readable the duplicate-forger check cannot run, so the node is
+// observed but not rotated.
+func TestReconcileFailedHolderCheckKeepsObserving(t *testing.T) {
+	t.Parallel()
+	f := newResourceErrorFixture(t)
+	f.failAllSecretReads = true
+
+	require.ErrorIs(t, f.reconcile(), errInjected)
+	// autoRotate would read the keys Secret again.
+	assert.Equal(t, 1, f.secretReads)
+	assert.Zero(t, f.issuer.calls)
+
+	got := f.node(t)
+	degraded := meta.FindStatusCondition(got.Status.Conditions, condDegraded)
+	require.NotNil(t, degraded)
+	assert.Equal(t, metav1.ConditionTrue, degraded.Status)
+	assert.Equal(t, "ReconcileFailed", degraded.Reason)
+	assert.Contains(t, degraded.Message, errInjected.Error())
+	assert.Equal(t, "Degraded", got.Status.Phase)
+	assert.Equal(t, int64(2), got.Status.KES.RemainingPeriods)
+	assert.True(t, meta.IsStatusConditionTrue(
+		got.Status.Conditions, condRotationDue,
+	))
+
+	since := metav1.NewTime(time.Now().Add(-time.Hour).Truncate(time.Second))
+	degraded.LastTransitionTime = since
+	require.NoError(t, f.c.Status().Update(context.Background(), got))
+
+	require.ErrorIs(t, f.reconcile(), errInjected)
+
+	degraded = meta.FindStatusCondition(
+		f.node(t).Status.Conditions, condDegraded,
+	)
+	require.NotNil(t, degraded)
+	assert.True(
+		t, since.Equal(&degraded.LastTransitionTime),
+		"transition time moved to %s", degraded.LastTransitionTime,
+	)
+
+	f.failAllSecretReads = false
+	require.NoError(t, f.reconcile())
+	assert.Nil(t, meta.FindStatusCondition(
+		f.node(t).Status.Conditions, condDegraded,
+	))
+}
+
+// An in-place reload is approved before the apply that fails, so the node can
+// load it anyway. The pending record must survive, or the next good pass rolls
+// the pod.
+func TestReconcileRejectedUpdateKeepsPendingReload(t *testing.T) {
+	t.Parallel()
+	f := newResourceErrorFixture(t)
+	ctx := context.Background()
+	dn := f.node(t)
+	dn.Spec.BlockProducer.Rotation.ReloadInPlace = true
+	require.NoError(t, f.c.Update(ctx, dn))
+	report := func(counter int64) {
+		f.report(50)
+		st := f.r.ForgeStatus.(*statusFetcher).st
+		st.OpCertCounter, st.HasOpCertCounter = counter, true
+	}
+	statefulSet := func() *appsv1.StatefulSet {
+		sts := &appsv1.StatefulSet{}
+		require.NoError(t, f.c.Get(ctx, client.ObjectKeyFromObject(dn), sts))
+		return sts
+	}
+	report(3)
+	require.NoError(t, f.reconcile())
+	live := statefulSet().Spec.Template.Annotations
+	require.NotEmpty(t, live[resources.KeysStaticChecksumAnnotation])
+
+	data, err := f.keys.SecretData(4, 160)
+	require.NoError(t, err)
+	secret := f.secret(t)
+	secret.Data = data
+	require.NoError(t, f.c.Update(ctx, secret))
+	// Drift, so the apply has an update to make.
+	sts := statefulSet()
+	sts.Labels = nil
+	require.NoError(t, f.c.Update(ctx, sts))
+	f.rejectUpdate = true
+
+	require.ErrorIs(t, f.reconcile(), errInjected)
+	pending := f.node(t).Status.OpCert.InPlaceReload
+	require.NotNil(t, pending)
+	require.Equal(t, int64(4), pending.Counter)
+
+	report(4)
+	require.ErrorIs(t, f.reconcile(), errInjected)
+
+	f.rejectUpdate = false
+	require.NoError(t, f.reconcile())
+	assert.Equal(
+		t,
+		live[resources.KeysChecksumAnnotation],
+		statefulSet().Spec.Template.Annotations[resources.KeysChecksumAnnotation],
+		"pod rolled",
+	)
+	pending = f.node(t).Status.OpCert.InPlaceReload
+	require.NotNil(t, pending)
+	assert.True(t, pending.Applied)
 }

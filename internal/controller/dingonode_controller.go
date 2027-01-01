@@ -320,9 +320,11 @@ func (r *DingoNodeReconciler) Reconcile(
 		if err := r.forgerHeld(ctx, dn, all.Items); err != nil {
 			held, ok := errors.AsType[*forgerHeldError](err)
 			if !ok {
-				return ctrl.Result{}, fmt.Errorf(
-					"check block producer keys holder: %w", err,
-				)
+				err = fmt.Errorf("check block producer keys holder: %w", err)
+				if serr := r.reportHolderCheckError(ctx, dn, err); serr != nil {
+					return ctrl.Result{}, errors.Join(err, serr)
+				}
+				return ctrl.Result{}, err
 			}
 			logger.Info("duplicate block producer", "error", err.Error())
 			// A node already running would keep forging beside the holder.
@@ -384,12 +386,18 @@ func (r *DingoNodeReconciler) Reconcile(
 	var rollout dingov1alpha1.OpCertStatus
 	dn.Status.OpCert.DeepCopyInto(&rollout)
 	if err := r.reconcileResources(ctx, dn); err != nil {
-		// A failed pass does not show that the recorded rollout reached the
-		// pod, so its bookkeeping is dropped.
-		dn.Status.OpCert.InPlaceReload = rollout.InPlaceReload
-		dn.Status.OpCert.RolledCounter = rollout.RolledCounter
+		_, mismatch := errors.AsType[*selectorMismatchError](err)
+		// A failed pass does not show that a recorded roll reached the pod,
+		// so its bookkeeping is dropped. A pending in-place reload is kept:
+		// its approval may already be written, and the node can load it
+		// without a template change. A refused selector still drops it, as
+		// that path never scrapes the node to confirm it.
+		if mismatch || dn.Status.OpCert.InPlaceReload == nil {
+			dn.Status.OpCert.InPlaceReload = rollout.InPlaceReload
+			dn.Status.OpCert.RolledCounter = rollout.RolledCounter
+		}
 		// The error is still returned so the retry backoff applies.
-		if _, ok := errors.AsType[*selectorMismatchError](err); ok {
+		if mismatch {
 			// The selector is immutable and only a change to the node or
 			// the StatefulSet resolves it.
 			if serr := r.markNotReady(
@@ -421,6 +429,27 @@ func (r *DingoNodeReconciler) Reconcile(
 		return ctrl.Result{RequeueAfter: paceRequeue}, nil
 	}
 	return ctrl.Result{RequeueAfter: requeueInterval}, nil
+}
+
+// reportHolderCheckError records that the duplicate-forger check could not
+// run. The node is still observed, but not rotated: nothing has ruled out that
+// another DingoNode holds its keys.
+func (r *DingoNodeReconciler) reportHolderCheckError(
+	ctx context.Context,
+	dn *dingov1alpha1.DingoNode,
+	cause error,
+) error {
+	r.refreshForgeStatus(ctx, dn)
+	// Nothing removes Degraded above, so a retry keeps its transition time.
+	meta.SetStatusCondition(&dn.Status.Conditions, metav1.Condition{
+		Type:               condDegraded,
+		Status:             metav1.ConditionTrue,
+		Reason:             reasonReconcileFailed,
+		Message:            cause.Error(),
+		ObservedGeneration: dn.Generation,
+	})
+	dn.Status.Phase = "Degraded"
+	return r.updateStatus(ctx, dn)
 }
 
 // reportResourceError records why dn's resources could not be applied. The
