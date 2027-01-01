@@ -90,7 +90,7 @@ func predicateService() *corev1.Service {
 }
 
 // TestServicePredicate pins the owned Service watch filter: a status-only
-// update must not enqueue the owning DingoNode (issue #300). Generation is
+// update must not enqueue the owning DingoNode. Generation is
 // left unchanged throughout, so no case can pass by relying on it.
 func TestServicePredicate(t *testing.T) {
 	p := servicePredicate()
