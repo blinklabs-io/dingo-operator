@@ -1519,7 +1519,7 @@ func (r *DingoNodeReconciler) refreshForgeStatus(
 	}
 	var statuses []*forgestatus.Status
 	// scraped names the pod behind each entry of statuses.
-	var scraped []string
+	scraped := make([]string, 0, len(podNames))
 	var scrapeFailed bool
 	var perPod []dingov1alpha1.ReplicaStatus
 	for _, podName := range podNames {
