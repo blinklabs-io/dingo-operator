@@ -411,3 +411,21 @@ func (r *DingoNodeReconciler) observeLoadedOpCert(
 		)
 	}
 }
+
+// recheckAppliedReload withdraws a reload confirmation that a scrape of every
+// replica contradicts: a partial scrape confirms it from the pods that
+// answered, so another may still run the older opcert. The reload window starts
+// again, giving that pod time to load the bundle before keysReloadTimeout rolls
+// it. st must fold the scrapes of every replica.
+func (r *DingoNodeReconciler) recheckAppliedReload(
+	dn *dingov1alpha1.DingoNode,
+	st *forgestatus.Status,
+) {
+	pending := dn.Status.OpCert.InPlaceReload
+	if !st.HasOpCertCounter || pending == nil || !pending.Applied ||
+		st.OpCertCounter >= pending.Counter {
+		return
+	}
+	pending.Applied = false
+	pending.RequestedAt = metav1.NewTime(r.now())
+}

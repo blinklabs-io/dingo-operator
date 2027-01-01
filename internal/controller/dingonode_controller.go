@@ -1629,6 +1629,10 @@ func (r *DingoNodeReconciler) refreshForgeStatus(
 		return true
 	}
 	loaded := r.observeForgingKeys(ctx, dn, podNames, statuses, before)
+	// Only here did every replica answer. A pool list records no reload.
+	if !usesPoolList {
+		r.recheckAppliedReload(dn, furthestBehind(statuses))
+	}
 	r.observeOpCertConsistency(dn, loaded)
 	return true
 }
@@ -1729,12 +1733,15 @@ func replicaStatusOf(
 	return rs
 }
 
-// furthestBehind folds the pods' scrapes into the one status KES and the
+// furthestBehind folds the scrapes it is given into the one status KES and the
 // loaded opcert counter are taken from. KES is the pod with the fewest periods
 // left; a pod without KES data wins, so RotationDue stays Unknown rather than
-// judging the others. The counter is the lowest any pod reports, and is
-// reported only when every pod does, so a rolled or in-place-reloaded counter
-// is confirmed only once every pod has loaded it. One pod is returned as is.
+// judging the others. The counter is the lowest any of them reports, and is
+// reported only when each of them does. From every replica, that confirms a
+// rolled or in-place-reloaded counter only once every pod has loaded it. A
+// partial scrape (rotatesOnPartialScrape) confirms it from the pods that
+// answered, and recheckAppliedReload judges an in-place reload again on the
+// next full one. One pod is returned as is.
 func furthestBehind(statuses []*forgestatus.Status) *forgestatus.Status {
 	if len(statuses) == 1 {
 		return statuses[0]

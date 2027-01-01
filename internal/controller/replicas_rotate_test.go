@@ -129,6 +129,44 @@ func TestReconcileStatusPartialScrapeConfirmsReload(t *testing.T) {
 	assert.True(t, f.dn.Status.OpCert.InPlaceReload.Applied)
 }
 
+// A reload confirmed by the surviving replica is judged again once every pod
+// answers, and a lagging one gets a whole reload window.
+func TestReconcileStatusFullScrapeRechecksPartialReload(t *testing.T) {
+	t.Parallel()
+	f := twoReplicaAgentFixture(t)
+	requested := metav1.NewTime(f.r.now().Add(-time.Hour))
+	f.dn.Status.OpCert.LoadedCounter = new(int64(3))
+	f.dn.Status.OpCert.InPlaceReload = &dingov1alpha1.InPlaceReloadStatus{
+		Checksum: "next", Counter: 4, RequestedAt: requested,
+	}
+	f.r.ForgeStatus = podFetcher{"bp-1": survivorScrape(62, 4)}
+	require.NoError(t, f.r.reconcileStatus(t.Context(), f.dn))
+	require.True(t, f.dn.Status.OpCert.InPlaceReload.Applied)
+
+	f.r.ForgeStatus = podFetcher{
+		"bp-0": survivorScrape(62, 3),
+		"bp-1": survivorScrape(62, 4),
+	}
+	require.NoError(t, f.r.reconcileStatus(t.Context(), f.dn))
+
+	reload := f.dn.Status.OpCert.InPlaceReload
+	require.NotNil(t, reload)
+	assert.False(t, reload.Applied)
+	assert.WithinDuration(t, f.r.now(), reload.RequestedAt.Time, time.Minute)
+	require.NotNil(t, f.dn.Status.OpCert.LoadedCounter)
+	assert.Equal(t, int64(3), *f.dn.Status.OpCert.LoadedCounter)
+
+	// Later full scrapes leave that window running.
+	earlier := metav1.NewTime(f.r.now().Add(-5 * time.Minute))
+	reload.RequestedAt = earlier
+	require.NoError(t, f.r.reconcileStatus(t.Context(), f.dn))
+
+	reload = f.dn.Status.OpCert.InPlaceReload
+	require.NotNil(t, reload)
+	assert.False(t, reload.Applied)
+	assert.WithinDuration(t, earlier.Time, reload.RequestedAt.Time, time.Second)
+}
+
 func TestReconcileStatusNoReplicaScrapedDoesNotRotate(t *testing.T) {
 	t.Parallel()
 	f := twoReplicaAgentFixture(t)

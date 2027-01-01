@@ -785,7 +785,10 @@ signs with a local KES key stays at zero replicas until the agent template
 applies.
 
 Full `Auto` rotation (`internal/controller/rotate.go`), run after the
-metrics scrape on every reconcile:
+metrics scrape on every reconcile that has an observation to act on. That takes
+a scrape of every replica, except that an `Auto` producer with a `signingAgent`
+also acts when at least one replica answered: its replicas share the agent's KES
+key and opcert. Pipeline health stays unknown on such a partial scrape.
 
 1. Detect: `RotationDue=True` (`remainingPeriods <= renewBeforePeriods`).
 2. Refuse (`OpCertIssued=False`, Warning Event) without calling the signer when
@@ -892,7 +895,11 @@ the opcert is loaded into the running node instead of rolling the pod
   approved checksum, counter and time. The scrape reads
   `dingo_forge_opcert_counter` into `status.opcert.loadedCounter`; when it
   equals the approved counter the reload is `applied` and a
-  `KeysReloadedInPlace` Event is recorded. If it is not confirmed within
+  `KeysReloadedInPlace` Event is recorded. With several replicas, every one must
+  report it, except that on a partial scrape (above) the pods that answered
+  confirm the reload. A later scrape of every replica that finds one below the
+  approved counter clears `applied` and starts the reload window again. If the
+  reload is not confirmed within
   `keysReloadTimeout` (10 minutes: kubelet refresh, the container's 5s poll,
   Dingo's 10s watch, the 2 minute requeue), the new checksum is rendered and
   the pod rolls, with a `KeysReloadTimedOut` Event. A Dingo without in-place
@@ -1074,7 +1081,8 @@ when maintenance finishes. Scaling down retains its PVCs.
   (`scaleUpBehindLocalSigner`): a new ordinal would otherwise start beside a
   pod the agent's guard never sees. `status.replicas` reports each pod's
   scrape; `status.kes` and `status.opcert.loadedCounter` summarize the pod
-  furthest behind.
+  furthest behind, which on a partial scrape is judged only among the pods that
+  answered.
 - `ActiveStandby` (not implemented): `validateSpec` rejects it. The intended
   design is a keyless hot standby with the operator holding a Lease so only the
   holder is keyed, and fenced promotion (old primary confirmed down/keyless).
