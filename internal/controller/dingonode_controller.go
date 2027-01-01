@@ -211,8 +211,7 @@ type DingoNodeReconciler struct {
 	//
 	// Caching the last outcome also means a reconcile that skips the dial can
 	// still restore the observation into status and re-assert the condition, so a
-	// successful read is not lost when reconcileResources fails after it (the
-	// reconcile returns before reconcileStatus persists anything) and a
+	// successful read is not lost when the status write after it fails and a
 	// controller-runtime backoff retry does not re-dial.
 	//
 	// In-memory on purpose: it resets on operator restart, which only means one
@@ -385,41 +384,23 @@ func (r *DingoNodeReconciler) Reconcile(
 	var rollout dingov1alpha1.OpCertStatus
 	dn.Status.OpCert.DeepCopyInto(&rollout)
 	if err := r.reconcileResources(ctx, dn); err != nil {
-		// The error is still returned so the retry backoff applies: the
-		// selector is immutable and only a change to the node or the
-		// StatefulSet resolves it.
+		// A failed pass does not show that the recorded rollout reached the
+		// pod, so its bookkeeping is dropped.
+		dn.Status.OpCert.InPlaceReload = rollout.InPlaceReload
+		dn.Status.OpCert.RolledCounter = rollout.RolledCounter
+		// The error is still returned so the retry backoff applies.
 		if _, ok := errors.AsType[*selectorMismatchError](err); ok {
-			// The refused template never reached the pod, so the rollout
-			// bookkeeping reconcileResources recorded for it is dropped.
-			dn.Status.OpCert.InPlaceReload = rollout.InPlaceReload
-			dn.Status.OpCert.RolledCounter = rollout.RolledCounter
+			// The selector is immutable and only a change to the node or
+			// the StatefulSet resolves it.
 			if serr := r.markNotReady(
 				ctx, dn, reasonSelectorMismatch, err,
 			); serr != nil {
 				return ctrl.Result{}, errors.Join(err, serr)
 			}
+			return ctrl.Result{}, err
 		}
-		if _, ok := errors.AsType[*peerSnapshotError](err); ok {
-			// Nothing was applied, so the node keeps running as it was. Keep
-			// observing it: its KES window closes whatever the snapshot's state.
-			if serr := r.reconcileStatus(ctx, dn); serr != nil {
-				return ctrl.Result{}, errors.Join(err, serr)
-			}
-			meta.SetStatusCondition(&dn.Status.Conditions, metav1.Condition{
-				Type:               condDegraded,
-				Status:             metav1.ConditionTrue,
-				Reason:             reasonPeerSnapshotUnavailable,
-				Message:            err.Error(),
-				ObservedGeneration: dn.Generation,
-			})
-			dn.Status.Phase = "Degraded"
-			meta.RemoveStatusCondition(
-				&dn.Status.Conditions, condTemplateUpdatePending,
-			)
-			r.forgetPace(client.ObjectKeyFromObject(dn))
-			if serr := r.updateStatus(ctx, dn); serr != nil {
-				return ctrl.Result{}, errors.Join(err, serr)
-			}
+		if serr := r.reportResourceError(ctx, dn, err); serr != nil {
+			return ctrl.Result{}, errors.Join(err, serr)
 		}
 		return ctrl.Result{}, err
 	}
@@ -440,6 +421,46 @@ func (r *DingoNodeReconciler) Reconcile(
 		return ctrl.Result{RequeueAfter: paceRequeue}, nil
 	}
 	return ctrl.Result{RequeueAfter: requeueInterval}, nil
+}
+
+// reportResourceError records why dn's resources could not be applied. The
+// node may still be running, so it is still observed and Auto rotation still
+// runs: its KES window closes whatever stopped the apply.
+func (r *DingoNodeReconciler) reportResourceError(
+	ctx context.Context,
+	dn *dingov1alpha1.DingoNode,
+	cause error,
+) error {
+	degraded := metav1.Condition{
+		Type:               condDegraded,
+		Status:             metav1.ConditionTrue,
+		Reason:             reasonReconcileFailed,
+		Message:            cause.Error(),
+		ObservedGeneration: dn.Generation,
+	}
+	// observeStatus may remove Degraded, so its transition time is carried
+	// over: a retry of the same failure is not a new transition.
+	if prev := meta.FindStatusCondition(
+		dn.Status.Conditions, condDegraded,
+	); prev != nil && prev.Status == metav1.ConditionTrue {
+		degraded.LastTransitionTime = prev.LastTransitionTime
+	}
+	if err := r.observeStatus(ctx, dn); err != nil {
+		return err
+	}
+	if _, ok := errors.AsType[*peerSnapshotError](cause); ok {
+		degraded.Reason = reasonPeerSnapshotUnavailable
+		// Nothing was applied or paced, so no template update is pending
+		// behind another node. Other failures keep the pace wait, which a
+		// retry would otherwise restart each time.
+		meta.RemoveStatusCondition(
+			&dn.Status.Conditions, condTemplateUpdatePending,
+		)
+		r.forgetPace(client.ObjectKeyFromObject(dn))
+	}
+	meta.SetStatusCondition(&dn.Status.Conditions, degraded)
+	dn.Status.Phase = "Degraded"
+	return r.updateStatus(ctx, dn)
 }
 
 // refuseSpec leaves dn's resources as they are and records why. The running
@@ -646,6 +667,10 @@ const reasonSelectorMismatch = "StatefulSetSelectorMismatch"
 // reasonPeerSnapshotUnavailable is the condition reason for a node whose
 // peerSnapshotRef names a missing ConfigMap or key.
 const reasonPeerSnapshotUnavailable = "PeerSnapshotUnavailable"
+
+// reasonReconcileFailed is the condition reason for a node whose resources
+// failed to apply for a reason with none of its own.
+const reasonReconcileFailed = "ReconcileFailed"
 
 // peerSnapshotError marks a peer snapshot that cannot be read. No child
 // resource has been changed when it is returned, so the rollout is blocked
@@ -1303,8 +1328,21 @@ func statefulSetRollingOut(sts *appsv1.StatefulSet) bool {
 		st.CurrentRevision != st.UpdateRevision
 }
 
-// reconcileStatus refreshes the DingoNode status from live children.
+// reconcileStatus refreshes the DingoNode status from live children and
+// writes it.
 func (r *DingoNodeReconciler) reconcileStatus(
+	ctx context.Context,
+	dn *dingov1alpha1.DingoNode,
+) error {
+	if err := r.observeStatus(ctx, dn); err != nil {
+		return err
+	}
+	return r.updateStatus(ctx, dn)
+}
+
+// observeStatus refreshes dn's status in memory from live children, running
+// Auto rotation on a fresh observation.
+func (r *DingoNodeReconciler) observeStatus(
 	ctx context.Context,
 	dn *dingov1alpha1.DingoNode,
 ) error {
@@ -1371,7 +1409,8 @@ func (r *DingoNodeReconciler) reconcileStatus(
 		})
 	}
 	// Degraded is cleared here because everything that sets it earlier in the
-	// reconcile returns before reaching this point — except rejectKeys,
+	// reconcile returns before reaching this point or, like
+	// reportResourceError, sets it again afterwards — except rejectKeys,
 	// missingKeys and rejectBarkTLS, which deliberately fall through so the
 	// rest of the resources still reconcile. A refused or missing key bundle
 	// must survive to the status write, so keep Degraded while KeysValid (or
@@ -1395,7 +1434,7 @@ func (r *DingoNodeReconciler) reconcileStatus(
 	default:
 		meta.RemoveStatusCondition(&dn.Status.Conditions, condDegraded)
 	}
-	return r.updateStatus(ctx, dn)
+	return nil
 }
 
 // refreshForgeStatus scrapes the node's metrics to populate KES and ledger
