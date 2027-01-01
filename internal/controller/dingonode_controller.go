@@ -1401,8 +1401,8 @@ func (r *DingoNodeReconciler) reconcileStatus(
 // refreshForgeStatus scrapes the node's metrics to populate KES and ledger
 // pipeline status. Errors are non-fatal, but mark the derived conditions
 // Unknown so stale data is never mistaken for a fresh observation. It reports
-// whether every replica was scraped this call, which is the only observation
-// a rotation may act on.
+// whether a rotation may act on this call's observation: every replica was
+// scraped, or at least one was and rotatesOnPartialScrape holds.
 func (r *DingoNodeReconciler) refreshForgeStatus(
 	ctx context.Context,
 	dn *dingov1alpha1.DingoNode,
@@ -1518,6 +1518,8 @@ func (r *DingoNodeReconciler) refreshForgeStatus(
 		}
 	}
 	var statuses []*forgestatus.Status
+	// scraped names the pod behind each entry of statuses.
+	var scraped []string
 	var scrapeFailed bool
 	var perPod []dingov1alpha1.ReplicaStatus
 	for _, podName := range podNames {
@@ -1544,6 +1546,7 @@ func (r *DingoNodeReconciler) refreshForgeStatus(
 			continue
 		}
 		statuses = append(statuses, st)
+		scraped = append(scraped, podName)
 		perPod = append(perPod, replicaStatusOf(podName, st))
 	}
 	if isBP {
@@ -1560,16 +1563,24 @@ func (r *DingoNodeReconciler) refreshForgeStatus(
 			"MetricsUnavailable",
 			"metrics could not be fetched from every node replica",
 		)
-		if isBP {
-			setRotationDueUnknown(
-				dn,
-				"MetricsUnavailable",
-				"forge status metrics could not be fetched",
-			)
-		}
 		// No loaded counter was read from every replica to compare.
 		clearOpCertConsistency(dn)
-		return false
+		if len(statuses) == 0 || !rotatesOnPartialScrape(dn) {
+			// Not set before a partial observation, which sets it itself:
+			// passing through Unknown would move its transition time.
+			if isBP {
+				setRotationDueUnknown(
+					dn,
+					"MetricsUnavailable",
+					"forge status metrics could not be fetched",
+				)
+			}
+			return false
+		}
+		// The pipeline stays unknown, but the keys are observed from the
+		// pods that answered, so one lost pod cannot let the KES key expire.
+		r.observeForgingKeys(ctx, dn, scraped, statuses, before)
+		return true
 	}
 	aggregate := &forgestatus.Status{
 		HasPipelineStuckMetric:  true,
@@ -1617,31 +1628,57 @@ func (r *DingoNodeReconciler) refreshForgeStatus(
 		clearOpCertConsistency(dn)
 		return true
 	}
+	loaded := r.observeForgingKeys(ctx, dn, podNames, statuses, before)
+	r.observeOpCertConsistency(dn, loaded)
+	return true
+}
+
+// rotatesOnPartialScrape reports whether dn's keys may be judged, and rotated,
+// from only some of its replicas. That holds for an Auto producer signing
+// through an agent: every replica signs with the agent's one KES key and
+// opcert, the new counter comes from the chain, and the rotation reaches the
+// node in place, without rolling a pod.
+func rotatesOnPartialScrape(dn *dingov1alpha1.DingoNode) bool {
+	return resources.UsesSigningAgent(dn) &&
+		dn.Spec.BlockProducer.Rotation.Mode == dingov1alpha1.RotationModeAuto
+}
+
+// observeForgingKeys records a block producer's loaded opcert counters, KES
+// state and RotationDue from statuses, where podNames[i] answered statuses[i],
+// and returns the counters for the on-chain comparison.
+//
+// From a partial scrape the loaded counter is the lowest among the pods that
+// answered. It must still advance: a counter left behind would leave an
+// in-place reload unconfirmed until keysReloadTimeout rolled the healthy pods.
+func (r *DingoNodeReconciler) observeForgingKeys(
+	ctx context.Context,
+	dn *dingov1alpha1.DingoNode,
+	podNames []string,
+	statuses []*forgestatus.Status,
+	before map[string]scrapedPodRead,
+) loadedCounters {
 	// KES status is tied to the replicas' keys rather than the aggregate
 	// pipeline observation: pods differ while a rotation rolls through them,
 	// so it reports the one furthest behind.
-	if usesPoolList {
+	if resources.UsesPoolList(dn) {
 		st := new(forgestatus.Status)
 		loaded := map[string]int64{}
 		running, known := r.mergePoolPods(
 			ctx, dn, podNames, statuses, before, st, loaded,
 		)
 		r.observePools(dn, st, running, known)
-		r.observeOpCertConsistency(dn, loadedCounters{pools: loaded})
-		return true
+		return loadedCounters{pools: loaded}
 	}
 	st := furthestBehind(statuses)
 	r.observeLoadedOpCert(dn, st)
-	r.observeOpCertConsistency(
-		dn, loadedCounters{node: highestLoaded(statuses)},
-	)
+	loaded := loadedCounters{node: highestLoaded(statuses)}
 	if !st.HasKESData {
 		setRotationDueUnknown(
 			dn,
 			"KESMetricsUnavailable",
 			"KES metrics are not available",
 		)
-		return true
+		return loaded
 	}
 	dn.Status.KES = dingov1alpha1.KESStatus{
 		CurrentPeriod:    st.CurrentKESPeriod,
@@ -1650,7 +1687,7 @@ func (r *DingoNodeReconciler) refreshForgeStatus(
 		RemainingPeriods: st.RemainingKESPeriods,
 	}
 
-	renewBefore := int64(bp.Rotation.RenewBeforePeriods)
+	renewBefore := int64(dn.Spec.BlockProducer.Rotation.RenewBeforePeriods)
 	if renewBefore > 0 && st.RemainingKESPeriods <= renewBefore {
 		meta.SetStatusCondition(&dn.Status.Conditions, metav1.Condition{
 			Type: condRotationDue, Status: metav1.ConditionTrue, Reason: "KESExpiringSoon",
@@ -1668,7 +1705,7 @@ func (r *DingoNodeReconciler) refreshForgeStatus(
 			ObservedGeneration: dn.Generation,
 		})
 	}
-	return true
+	return loaded
 }
 
 // replicaStatusOf is the per-pod report of a scraped pod.
