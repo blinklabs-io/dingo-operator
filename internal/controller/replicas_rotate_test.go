@@ -167,6 +167,96 @@ func TestReconcileStatusFullScrapeRechecksPartialReload(t *testing.T) {
 	assert.WithinDuration(t, earlier.Time, reload.RequestedAt.Time, time.Second)
 }
 
+// A replica that reports no opcert counter has not confirmed the reload.
+func TestReconcileStatusFullScrapeRechecksPartialReloadMissingCounter(
+	t *testing.T,
+) {
+	t.Parallel()
+	f := twoReplicaAgentFixture(t)
+	f.dn.Status.OpCert.InPlaceReload = &dingov1alpha1.InPlaceReloadStatus{
+		Checksum: "next", Counter: 4, Applied: true,
+		RequestedAt: metav1.NewTime(f.r.now().Add(-time.Hour)),
+	}
+	unloaded := survivorScrape(62, 0)
+	unloaded.HasOpCertCounter = false
+	f.r.ForgeStatus = podFetcher{
+		"bp-0": unloaded,
+		"bp-1": survivorScrape(62, 4),
+	}
+
+	require.NoError(t, f.r.reconcileStatus(t.Context(), f.dn))
+
+	reload := f.dn.Status.OpCert.InPlaceReload
+	require.NotNil(t, reload)
+	assert.False(t, reload.Applied)
+	assert.WithinDuration(t, f.r.now(), reload.RequestedAt.Time, time.Minute)
+}
+
+// Partial confirmations between full scrapes must not move the deadline of a
+// lagging replica, and a confirmation by every replica ends it.
+func TestReconcileStatusFullScrapeRechecksPartialReloadKeepsDeadline(
+	t *testing.T,
+) {
+	t.Parallel()
+	for name, applied := range map[string]bool{
+		"confirmed before":   true,
+		"unconfirmed before": false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := twoReplicaAgentFixture(t)
+			now := time.Unix(1_700_000_000, 0)
+			f.r.Now = func() time.Time { return now }
+			f.dn.Status.OpCert.LoadedCounter = new(int64(3))
+			f.dn.Status.OpCert.InPlaceReload = &dingov1alpha1.InPlaceReloadStatus{
+				Checksum: "next", Counter: 4, Applied: applied,
+				RequestedAt: metav1.NewTime(now),
+			}
+			scrape := func(pods podFetcher) *dingov1alpha1.InPlaceReloadStatus {
+				f.r.ForgeStatus = pods
+				require.NoError(t, f.r.reconcileStatus(t.Context(), f.dn))
+				require.NotNil(t, f.dn.Status.OpCert.InPlaceReload)
+				return f.dn.Status.OpCert.InPlaceReload
+			}
+			lagging := podFetcher{
+				"bp-0": survivorScrape(62, 3),
+				"bp-1": survivorScrape(62, 4),
+			}
+			partial := podFetcher{"bp-1": survivorScrape(62, 4)}
+			full := podFetcher{
+				"bp-0": survivorScrape(62, 4),
+				"bp-1": survivorScrape(62, 4),
+			}
+			first := now
+
+			scrape(lagging)
+			now = now.Add(6 * time.Minute)
+			assert.True(t, scrape(partial).Applied)
+			now = now.Add(6 * time.Minute)
+			reload := scrape(lagging)
+			assert.False(t, reload.Applied)
+			assert.True(t, reload.RequestedAt.Time.Equal(first))
+
+			out := decideKeysRollout(
+				true,
+				liveKeys{
+					exists: true, checksum: "old",
+					static: "static", pool: "pool",
+				},
+				"next", "static", "pool", 4,
+				f.dn.Status.OpCert.LoadedCounter, nil, reload, now,
+			)
+			assert.True(t, out.timedOut)
+
+			assert.True(t, scrape(full).Applied)
+			now = now.Add(time.Hour)
+			reload = scrape(lagging)
+			assert.False(t, reload.Applied)
+			assert.True(t, reload.RequestedAt.Time.Equal(now))
+		})
+	}
+}
+
 func TestReconcileStatusNoReplicaScrapedDoesNotRotate(t *testing.T) {
 	t.Parallel()
 	f := twoReplicaAgentFixture(t)

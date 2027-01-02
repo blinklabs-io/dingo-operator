@@ -157,6 +157,12 @@ type DingoNodeReconciler struct {
 	// started are not reported.
 	divergences map[types.NamespacedName]*chainDivergenceState
 
+	// reloadMu guards reloadContradictions.
+	reloadMu sync.Mutex
+	// reloadContradictions holds, per node, the reload window of an in-place
+	// reload that a scrape of every replica found unconfirmed.
+	reloadContradictions map[types.NamespacedName]reloadContradiction
+
 	// issueMu guards issueFailures.
 	issueMu sync.Mutex
 	// issueFailures remembers, per node, the last Auto rotation that failed
@@ -291,6 +297,7 @@ func (r *DingoNodeReconciler) Reconcile(
 			r.forgetOnChainAttempt(req.NamespacedName)
 			r.forgetNodeIssueFailures(req.NamespacedName)
 			r.forgetChainDivergence(req.NamespacedName)
+			r.forgetReloadContradiction(req.NamespacedName)
 			r.forgetPace(req.NamespacedName)
 			r.setKESObserved(req.NamespacedName, nil)
 		}
@@ -301,6 +308,7 @@ func (r *DingoNodeReconciler) Reconcile(
 		r.forgetOnChainAttempt(req.NamespacedName)
 		r.forgetNodeIssueFailures(req.NamespacedName)
 		r.forgetChainDivergence(req.NamespacedName)
+		r.forgetReloadContradiction(req.NamespacedName)
 		r.forgetPace(req.NamespacedName)
 		r.setKESObserved(req.NamespacedName, nil)
 		return ctrl.Result{}, nil
@@ -1454,6 +1462,9 @@ func (r *DingoNodeReconciler) refreshForgeStatus(
 		// No replica remains, so the removed replicas' divergence state no
 		// longer applies.
 		r.forgetChainDivergence(
+			types.NamespacedName{Namespace: dn.Namespace, Name: dn.Name},
+		)
+		r.forgetReloadContradiction(
 			types.NamespacedName{Namespace: dn.Namespace, Name: dn.Name},
 		)
 		// There is no running node whose pipeline can be observed. Drop an old

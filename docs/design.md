@@ -788,7 +788,9 @@ Full `Auto` rotation (`internal/controller/rotate.go`), run after the
 metrics scrape on every reconcile that has an observation to act on. That takes
 a scrape of every replica, except that an `Auto` producer with a `signingAgent`
 also acts when at least one replica answered: its replicas share the agent's KES
-key and opcert. Pipeline health stays unknown on such a partial scrape.
+key and opcert. Such a partial scrape sets pipeline health to Unknown, except
+that a condition already False for a reason other than `TipNotAdvancing` is
+retained.
 
 1. Detect: `RotationDue=True` (`remainingPeriods <= renewBeforePeriods`).
 2. Refuse (`OpCertIssued=False`, Warning Event) without calling the signer when
@@ -898,8 +900,11 @@ the opcert is loaded into the running node instead of rolling the pod
   `KeysReloadedInPlace` Event is recorded. With several replicas, every one must
   report it, except that on a partial scrape (above) the pods that answered
   confirm the reload. A later scrape of every replica that finds one below the
-  approved counter clears `applied` and starts the reload window again. If the
-  reload is not confirmed within
+  approved counter, or reporting no counter, clears `applied`. The first such
+  contradiction starts a new reload window, which later partial confirmations
+  do not reset; it ends once every replica reports the approved counter. The
+  window is remembered in memory, so an operator restart can start it once more.
+  If the reload is not confirmed within
   `keysReloadTimeout` (10 minutes: kubelet refresh, the container's 5s poll,
   Dingo's 10s watch, the 2 minute requeue), the new checksum is rendered and
   the pod rolls, with a `KeysReloadTimedOut` Event. A Dingo without in-place
