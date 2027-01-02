@@ -439,17 +439,7 @@ func (r *DingoNodeReconciler) reportHolderCheckError(
 	dn *dingov1alpha1.DingoNode,
 	cause error,
 ) error {
-	r.refreshForgeStatus(ctx, dn)
-	// Nothing removes Degraded above, so a retry keeps its transition time.
-	meta.SetStatusCondition(&dn.Status.Conditions, metav1.Condition{
-		Type:               condDegraded,
-		Status:             metav1.ConditionTrue,
-		Reason:             reasonReconcileFailed,
-		Message:            cause.Error(),
-		ObservedGeneration: dn.Generation,
-	})
-	dn.Status.Phase = "Degraded"
-	return r.updateStatus(ctx, dn)
+	return r.reportFailure(ctx, dn, cause, false)
 }
 
 // reportResourceError records why dn's resources could not be applied. The
@@ -459,6 +449,19 @@ func (r *DingoNodeReconciler) reportResourceError(
 	ctx context.Context,
 	dn *dingov1alpha1.DingoNode,
 	cause error,
+) error {
+	return r.reportFailure(ctx, dn, cause, true)
+}
+
+// reportFailure observes dn, running Auto rotation only if rotate is set, and
+// writes its status as Degraded with cause. A failed observation does not stop
+// the write: the metrics are scraped without it, Ready is left as it was, and
+// the observation error is returned.
+func (r *DingoNodeReconciler) reportFailure(
+	ctx context.Context,
+	dn *dingov1alpha1.DingoNode,
+	cause error,
+	rotate bool,
 ) error {
 	degraded := metav1.Condition{
 		Type:               condDegraded,
@@ -474,8 +477,10 @@ func (r *DingoNodeReconciler) reportResourceError(
 	); prev != nil && prev.Status == metav1.ConditionTrue {
 		degraded.LastTransitionTime = prev.LastTransitionTime
 	}
-	if err := r.observeStatus(ctx, dn); err != nil {
-		return err
+	obsErr := r.observeStatus(ctx, dn, rotate)
+	if obsErr != nil {
+		// observeStatus returns before its own scrape.
+		r.refreshForgeStatus(ctx, dn)
 	}
 	if _, ok := errors.AsType[*peerSnapshotError](cause); ok {
 		degraded.Reason = reasonPeerSnapshotUnavailable
@@ -489,7 +494,7 @@ func (r *DingoNodeReconciler) reportResourceError(
 	}
 	meta.SetStatusCondition(&dn.Status.Conditions, degraded)
 	dn.Status.Phase = "Degraded"
-	return r.updateStatus(ctx, dn)
+	return errors.Join(obsErr, r.updateStatus(ctx, dn))
 }
 
 // refuseSpec leaves dn's resources as they are and records why. The running
@@ -1363,17 +1368,18 @@ func (r *DingoNodeReconciler) reconcileStatus(
 	ctx context.Context,
 	dn *dingov1alpha1.DingoNode,
 ) error {
-	if err := r.observeStatus(ctx, dn); err != nil {
+	if err := r.observeStatus(ctx, dn, true); err != nil {
 		return err
 	}
 	return r.updateStatus(ctx, dn)
 }
 
-// observeStatus refreshes dn's status in memory from live children, running
-// Auto rotation on a fresh observation.
+// observeStatus refreshes dn's status in memory from live children. If rotate
+// is set, it runs Auto rotation on a fresh observation.
 func (r *DingoNodeReconciler) observeStatus(
 	ctx context.Context,
 	dn *dingov1alpha1.DingoNode,
+	rotate bool,
 ) error {
 	sts := &appsv1.StatefulSet{}
 	ready := false
@@ -1388,7 +1394,7 @@ func (r *DingoNodeReconciler) observeStatus(
 
 	// Scraped for every node, not just block producers: a relay that stops
 	// following the chain serves stale answers to everything downstream.
-	if r.refreshForgeStatus(ctx, dn) {
+	if r.refreshForgeStatus(ctx, dn) && rotate {
 		r.autoRotate(ctx, dn)
 	}
 
@@ -1439,7 +1445,7 @@ func (r *DingoNodeReconciler) observeStatus(
 	}
 	// Degraded is cleared here because everything that sets it earlier in the
 	// reconcile returns before reaching this point or, like
-	// reportResourceError, sets it again afterwards — except rejectKeys,
+	// reportFailure, sets it again afterwards — except rejectKeys,
 	// missingKeys and rejectBarkTLS, which deliberately fall through so the
 	// rest of the resources still reconcile. A refused or missing key bundle
 	// must survive to the status write, so keep Degraded while KeysValid (or

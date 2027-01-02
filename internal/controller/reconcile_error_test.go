@@ -40,7 +40,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
-var errInjected = errors.New("injected apply failure")
+var (
+	errInjected        = errors.New("injected apply failure")
+	errStatefulSetRead = errors.New("injected StatefulSet read failure")
+)
 
 // resourceErrorFixture is a running Auto-rotation block producer whose status
 // last saw a healthy KES window, while the node now reports two periods left.
@@ -48,6 +51,9 @@ type resourceErrorFixture struct {
 	*rotateFixture
 	// Faults the next reconciles hit.
 	rejectUpdate, failSecretRead, failAllSecretReads bool
+	// failReadAfterReject fails every StatefulSet read once an update has
+	// been rejected: earlier reads return before the apply is reached.
+	failReadAfterReject, failStatefulSetRead bool
 	// secretReads counts the Secret reads of the current reconcile.
 	secretReads int
 }
@@ -91,6 +97,9 @@ func newResourceErrorFixture(t *testing.T) *resourceErrorFixture {
 					return errInjected
 				}
 			}
+			if _, ok := obj.(*appsv1.StatefulSet); ok && f.failStatefulSetRead {
+				return errStatefulSetRead
+			}
 			return cl.Get(ctx, key, obj, opts...)
 		},
 		Update: func(
@@ -100,6 +109,7 @@ func newResourceErrorFixture(t *testing.T) *resourceErrorFixture {
 			opts ...client.UpdateOption,
 		) error {
 			if _, ok := obj.(*appsv1.StatefulSet); ok && f.rejectUpdate {
+				f.failStatefulSetRead = f.failReadAfterReject
 				return errInjected
 			}
 			return cl.Update(ctx, obj, opts...)
@@ -146,7 +156,7 @@ func (f *resourceErrorFixture) report(remaining int64) {
 }
 
 func (f *resourceErrorFixture) reconcile() error {
-	f.secretReads = 0
+	f.secretReads, f.failStatefulSetRead = 0, false
 	_, err := f.r.Reconcile(context.Background(), ctrl.Request{
 		NamespacedName: client.ObjectKeyFromObject(f.dn),
 	})
@@ -362,4 +372,82 @@ func TestReconcileRejectedUpdateKeepsPendingReload(t *testing.T) {
 	pending = f.node(t).Status.OpCert.InPlaceReload
 	require.NotNil(t, pending)
 	assert.True(t, pending.Applied)
+}
+
+// Ready must follow the StatefulSet even when the duplicate-forger check
+// cannot run.
+func TestReconcileFailedHolderCheckRefreshesReady(t *testing.T) {
+	t.Parallel()
+	tests := map[string]func(
+		context.Context, client.Client, *appsv1.StatefulSet,
+	) error{
+		"StatefulSet missing": func(
+			ctx context.Context, c client.Client, sts *appsv1.StatefulSet,
+		) error {
+			return c.Delete(ctx, sts)
+		},
+		"StatefulSet unready": func(
+			ctx context.Context, c client.Client, sts *appsv1.StatefulSet,
+		) error {
+			sts.Status.ReadyReplicas = 0
+			return c.Status().Update(ctx, sts)
+		},
+	}
+	for name, breakWorkload := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newResourceErrorFixture(t)
+			ctx := context.Background()
+			f.report(50)
+			require.NoError(t, f.reconcile())
+			require.True(t, meta.IsStatusConditionTrue(
+				f.node(t).Status.Conditions, condReady,
+			))
+			sts := &appsv1.StatefulSet{}
+			require.NoError(t, f.c.Get(
+				ctx, client.ObjectKeyFromObject(f.dn), sts,
+			))
+			require.NoError(t, breakWorkload(ctx, f.c, sts))
+			f.report(2)
+			f.failAllSecretReads = true
+
+			require.ErrorIs(t, f.reconcile(), errInjected)
+
+			// autoRotate would read the keys Secret again.
+			assert.Equal(t, 1, f.secretReads)
+			assert.Zero(t, f.issuer.calls)
+			got := f.node(t)
+			assert.True(t, meta.IsStatusConditionFalse(
+				got.Status.Conditions, condReady,
+			))
+			degraded := meta.FindStatusCondition(
+				got.Status.Conditions, condDegraded,
+			)
+			require.NotNil(t, degraded)
+			assert.Equal(t, "ReconcileFailed", degraded.Reason)
+			assert.Equal(t, "Degraded", got.Status.Phase)
+			assert.Equal(t, int64(2), got.Status.KES.RemainingPeriods)
+		})
+	}
+}
+
+// A StatefulSet that cannot be read must not hide the failed apply.
+func TestReconcileRejectedUpdateReportsWithoutStatefulSet(t *testing.T) {
+	t.Parallel()
+	f := newResourceErrorFixture(t)
+	f.rejectUpdate, f.failReadAfterReject = true, true
+
+	err := f.reconcile()
+	require.ErrorIs(t, err, errInjected)
+	require.ErrorIs(t, err, errStatefulSetRead)
+
+	assert.Zero(t, f.issuer.calls)
+	got := f.node(t)
+	degraded := meta.FindStatusCondition(got.Status.Conditions, condDegraded)
+	require.NotNil(t, degraded)
+	assert.Equal(t, metav1.ConditionTrue, degraded.Status)
+	assert.Equal(t, "ReconcileFailed", degraded.Reason)
+	assert.Contains(t, degraded.Message, errInjected.Error())
+	assert.Equal(t, "Degraded", got.Status.Phase)
+	assert.Equal(t, int64(2), got.Status.KES.RemainingPeriods)
 }
