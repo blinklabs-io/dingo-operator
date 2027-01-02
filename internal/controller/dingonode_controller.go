@@ -38,6 +38,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -52,6 +53,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -2369,6 +2371,31 @@ func dingoNodePredicate() predicate.Predicate {
 	)
 }
 
+// servicePredicate filters the owned Service watch. A cloud load-balancer
+// controller writes Service status, which the reconciler does not use. It
+// compares everything else instead of relying on metadata.generation, so spec
+// and metadata drift still enqueue the owner, as do create and delete.
+func servicePredicate() predicate.Predicate {
+	return predicate.Funcs{
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldSvc, oldOK := e.ObjectOld.(*corev1.Service)
+			newSvc, newOK := e.ObjectNew.(*corev1.Service)
+			if !oldOK || !newOK || oldSvc == nil || newSvc == nil {
+				return true
+			}
+			// Copies: the event objects are shared with the informer cache.
+			before, after := oldSvc.DeepCopy(), newSvc.DeepCopy()
+			for _, svc := range []*corev1.Service{before, after} {
+				svc.Status = corev1.ServiceStatus{}
+				// A status write changes these two as well.
+				svc.ResourceVersion = ""
+				svc.ManagedFields = nil
+			}
+			return !equality.Semantic.DeepEqual(before, after)
+		},
+	}
+}
+
 // SetupWithManager registers the reconciler and its owned types.
 func (r *DingoNodeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// Initial-list work must progress even while other nodes continuously
@@ -2380,7 +2407,7 @@ func (r *DingoNodeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(dingoNodePredicate()),
 		).
 		Owns(&appsv1.StatefulSet{}).
-		Owns(&corev1.Service{}).
+		Owns(&corev1.Service{}, builder.WithPredicates(servicePredicate())).
 		Owns(&corev1.ConfigMap{}).
 		Owns(&corev1.ServiceAccount{}).
 		Owns(&policyv1.PodDisruptionBudget{}).
