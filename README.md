@@ -948,9 +948,8 @@ spec:
   unaffected.
 - The operator passes the setting to the Mithril bootstrap as well as to the
   node, so a fresh volume bootstraps ready for expiry. Set it here rather than
-  in `spec.environment`. The environment reaches only the node, and on
-  Dingo v0.95.0 and later the operator rejects `DINGO_HISTORY_EXPIRY_*` there,
-  and the same names under the `CARDANO_HISTORYEXPIRY_` prefix, unless they
+  in `spec.environment`. On Dingo v0.95.0 and later the operator rejects
+  `DINGO_HISTORY_EXPIRY_*` there, and the same names under the `CARDANO_HISTORYEXPIRY_` prefix, unless they
   match this field.
 - Turning it on for a node that already has data needs a resync: Dingo
   refuses expiry over the immutable chunk files every node without expiry
@@ -1074,6 +1073,15 @@ PodMonitor reads from a node moved from the dingo Helm chart. The managed
 PodMonitor copies them onto the node's metrics. Keys under
 `app.kubernetes.io/` and `dingo.blinklabs.io/`, and `cardano_network` and
 `cardano_service`, belong to the operator and are rejected.
+
+The Mithril bootstrap takes the `spec.environment` settings it shares with the
+node: storage mode and storage plugins (`DINGO_PLUGINS_STORAGE_*`), history
+expiry, the Mithril client, delegator inactivity, database and ledger rule
+tuning, logging, tracing, `OTEL_*` and the metrics bind address. It does not
+take other keys, `spec.env` or `spec.volumeMounts`, so a storage plugin that
+needs credentials or files from those cannot bootstrap; set
+`mithril.enabled: false` for it. Delegator inactivity makes a Mithril bootstrap
+fail.
 
 `spec.env` adds environment variables read from a Secret, a ConfigMap or the
 downward API, for values that should not sit in the DingoNode in plain text,

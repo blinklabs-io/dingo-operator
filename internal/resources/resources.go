@@ -432,7 +432,7 @@ func SupportsHistoryExpiry(dn *dingov1alpha1.DingoNode) bool {
 func historyExpiryEnv(dn *dingov1alpha1.DingoNode) []corev1.EnvVar {
 	h := dn.Spec.HistoryExpiry
 	if !h.Enabled {
-		return nil
+		return []corev1.EnvVar{}
 	}
 	env := []corev1.EnvVar{
 		{Name: HistoryExpiryEnabledEnv, Value: "true"},
@@ -695,10 +695,7 @@ func BuildEnv(dn *dingov1alpha1.DingoNode, opts RenderOptions) []corev1.EnvVar {
 			Value: configBundleMountPath + "/" + configBundleFileName,
 		})
 	}
-	env = append(env, tracingEnv(dn)...)
-	env = append(env, otlpEnv(dn)...)
-	env = append(env, loggingEnv(dn)...)
-	env = append(env, historyExpiryEnv(dn)...)
+	env = append(env, sharedSettingsEnv(dn)...)
 	bp := dn.Spec.BlockProducer
 	// Dingo binds node-to-client to 127.0.0.1:3002 unless told otherwise, so it
 	// is unreachable from outside the pod no matter what the NetworkPolicy
