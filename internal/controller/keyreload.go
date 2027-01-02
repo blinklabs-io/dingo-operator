@@ -411,3 +411,67 @@ func (r *DingoNodeReconciler) observeLoadedOpCert(
 		)
 	}
 }
+
+// reloadContradiction is the reload window a scrape of every replica left
+// running when it found the approved bundle unconfirmed.
+type reloadContradiction struct {
+	checksum string
+	counter  int64
+	since    metav1.Time
+}
+
+// recheckAppliedReload withdraws a reload confirmation that a scrape of every
+// replica contradicts: a partial scrape confirms it from the pods that
+// answered, so another may still run the older opcert, or report no opcert
+// counter at all. The first contradiction starts a new reload window. Later
+// partial confirmations and contradictions keep it, until a scrape of every
+// replica reports the approved counter, so keysReloadTimeout still expires for
+// a lagging pod. st must fold the scrapes of every replica.
+//
+// The window is remembered in memory: after an operator restart, a partial
+// confirmation can start it once more.
+func (r *DingoNodeReconciler) recheckAppliedReload(
+	dn *dingov1alpha1.DingoNode,
+	st *forgestatus.Status,
+) {
+	key := types.NamespacedName{Name: dn.Name, Namespace: dn.Namespace}
+	r.reloadMu.Lock()
+	defer r.reloadMu.Unlock()
+	pending := dn.Status.OpCert.InPlaceReload
+	if pending == nil ||
+		(st.HasOpCertCounter && st.OpCertCounter >= pending.Counter) {
+		delete(r.reloadContradictions, key)
+		return
+	}
+	seen, ok := r.reloadContradictions[key]
+	ok = ok && seen.checksum == pending.Checksum &&
+		seen.counter == pending.Counter
+	switch {
+	case !pending.Applied:
+		// The window already running is the one to keep.
+		seen.since = pending.RequestedAt
+	case ok:
+		pending.RequestedAt = seen.since
+	default:
+		seen.since = metav1.NewTime(r.now())
+		pending.RequestedAt = seen.since
+	}
+	pending.Applied = false
+	if r.reloadContradictions == nil {
+		r.reloadContradictions = map[types.NamespacedName]reloadContradiction{}
+	}
+	r.reloadContradictions[key] = reloadContradiction{
+		checksum: pending.Checksum,
+		counter:  pending.Counter,
+		since:    seen.since,
+	}
+}
+
+// forgetReloadContradiction drops a node's reload window.
+func (r *DingoNodeReconciler) forgetReloadContradiction(
+	key types.NamespacedName,
+) {
+	r.reloadMu.Lock()
+	defer r.reloadMu.Unlock()
+	delete(r.reloadContradictions, key)
+}
