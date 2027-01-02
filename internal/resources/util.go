@@ -454,7 +454,10 @@ echo "mithril bootstrap complete"
 		})
 	}
 	// Last, so spec.environment overrides here as it does in the node.
-	env = mergeEnv(env, bootstrapEnvironment(dn))
+	if forwarded := bootstrapEnvironment(dn); len(forwarded) > 0 {
+		env = mergeEnv(env, forwarded)
+		sortEnvAs(env, BuildEnv(dn, opts))
+	}
 	return append(
 		containers,
 		corev1.Container{

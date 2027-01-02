@@ -15,6 +15,7 @@
 package resources
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -108,6 +109,25 @@ func bootstrapEnvironment(dn *dingov1alpha1.DingoNode) map[string]string {
 		}
 	}
 	return env
+}
+
+// sortEnvAs orders env as reference does, keeping its values. $(VAR) expands
+// only from earlier entries, so the order decides what an override resolves to.
+// Names that reference lacks go last, in their existing order.
+func sortEnvAs(env, reference []corev1.EnvVar) {
+	position := make(map[string]int, len(reference))
+	for i, e := range reference {
+		position[e.Name] = i
+	}
+	rank := func(e corev1.EnvVar) int {
+		if i, ok := position[e.Name]; ok {
+			return i
+		}
+		return len(reference)
+	}
+	slices.SortStableFunc(env, func(a, b corev1.EnvVar) int {
+		return cmp.Compare(rank(a), rank(b))
+	})
 }
 
 // sharedSettingsEnv renders the typed settings that both the node and the

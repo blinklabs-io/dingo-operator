@@ -15,6 +15,7 @@
 package resources
 
 import (
+	"regexp"
 	"testing"
 
 	dingov1alpha1 "github.com/blinklabs-io/dingo-operator/api/v1alpha1"
@@ -152,4 +153,101 @@ func TestMithrilBootstrapEnvironmentUnchangedByDefault(t *testing.T) {
 		{Name: "FORCE_RESYNC", Value: "false"},
 		{Name: "DINGO_MITHRIL_VERIFY_CERTS", Value: "true"},
 	}, mithrilInitVars(t, relayNode()))
+}
+
+// expandEnv resolves $(NAME) references as the kubelet does: in list order,
+// from earlier entries only, leaving unknown names literal.
+func expandEnv(env []corev1.EnvVar) map[string]string {
+	ref := regexp.MustCompile(`\$\(([^)]+)\)`)
+	out := make(map[string]string, len(env))
+	for _, e := range env {
+		out[e.Name] = ref.ReplaceAllStringFunc(e.Value, func(m string) string {
+			if v, ok := out[m[2:len(m)-1]]; ok {
+				return v
+			}
+			return m
+		})
+	}
+	return out
+}
+
+func TestMithrilBootstrapEnvironmentExpandsAsNode(t *testing.T) {
+	magic := int64(42)
+	tests := []struct {
+		name string
+		spec dingov1alpha1.DingoNodeSpec
+		env  map[string]string
+		key  string
+		want string
+	}{
+		{
+			name: "reference to a forwarded name sorting earlier",
+			env: map[string]string{
+				"DINGO_MITHRIL_CLEANUP":      "true",
+				"DINGO_MITHRIL_VERIFY_CERTS": "$(DINGO_MITHRIL_CLEANUP)",
+			},
+			key:  "DINGO_MITHRIL_VERIFY_CERTS",
+			want: "true",
+		},
+		{
+			name: "override of the typed aggregator URL",
+			spec: dingov1alpha1.DingoNodeSpec{
+				Mithril: dingov1alpha1.MithrilSpec{
+					AggregatorURL: "https://spec.example",
+				},
+			},
+			env: map[string]string{
+				"DINGO_LOGGING_LEVEL":          "debug",
+				"DINGO_MITHRIL_AGGREGATOR_URL": "$(DINGO_LOGGING_LEVEL)",
+			},
+			key:  "DINGO_MITHRIL_AGGREGATOR_URL",
+			want: "debug",
+		},
+		{
+			name: "reference to an operator value overridden in place",
+			env: map[string]string{
+				"DINGO_STORAGE_MODE":     "api",
+				"DINGO_DATABASE_WORKERS": "$(DINGO_STORAGE_MODE)",
+			},
+			key:  "DINGO_DATABASE_WORKERS",
+			want: "api",
+		},
+		{
+			name: "reference to a node default set before overrides",
+			env: map[string]string{
+				"DINGO_METRICS_BIND_ADDR": "127.0.0.1",
+				"DINGO_DATABASE_WORKERS":  "$(DINGO_METRICS_BIND_ADDR)",
+			},
+			key:  "DINGO_DATABASE_WORKERS",
+			want: "127.0.0.1",
+		},
+		{
+			name: "typed setting referencing the network magic",
+			spec: dingov1alpha1.DingoNodeSpec{
+				NetworkMagic: &magic,
+				Logging:      dingov1alpha1.LoggingSpec{Level: "info"},
+			},
+			env: map[string]string{
+				"DINGO_LOGGING_LEVEL": "$(CARDANO_NETWORK_MAGIC)",
+			},
+			key:  "DINGO_LOGGING_LEVEL",
+			want: "42",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dn := relayNode()
+			dn.Spec.NetworkMagic = tt.spec.NetworkMagic
+			dn.Spec.Logging = tt.spec.Logging
+			dn.Spec.Mithril.AggregatorURL = tt.spec.Mithril.AggregatorURL
+			dn.Spec.Environment = tt.env
+
+			init := expandEnv(mithrilInitVars(t, dn))
+			node := expandEnv(BuildEnv(dn, RenderOptions{}))
+			assert.Equal(t, tt.want, node[tt.key])
+			for name := range tt.env {
+				assert.Equal(t, node[name], init[name], name)
+			}
+		})
+	}
 }
